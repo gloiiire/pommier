@@ -188,11 +188,19 @@ fn pick_issuer(ctx: &Context, flag: Option<String>, interactive: bool) -> Result
                 .code("no-credentials")
         });
     }
-    let suggestion = clipboard.or(current);
+    // Rien à proposer : on ouvre la page où il est écrit, plutôt que de
+    // répéter une règle de format à quelqu'un qui ne sait pas où regarder.
+    if clipboard.is_none() && current.is_none() {
+        eprintln!("{}", sub_line("issuer", &format!("{API_KEYS_PAGE} — « Issuer ID », above the keys → Copy")));
+        let _ = Command::new("open").arg(API_KEYS_PAGE).status();
+    }
     loop {
+        // Le presse-papiers est **relu à chaque tour** : cliquer « Copy » sur
+        // la page puis Entrée suffit, sans rien coller.
+        let suggestion = issuer_from_clipboard().or_else(|| current.clone());
         let prompt = match &suggestion {
             Some(s) => format!("Issuer id [{s}]:"),
-            None => "Issuer id (above the keys list, on the same page):".into(),
+            None => "Issuer id — click Copy on the page just opened, then press Enter:".into(),
         };
         let typed = ask(&prompt)?;
         let value = if typed.is_empty() { suggestion.clone().unwrap_or_default() } else { typed.to_ascii_lowercase() };
