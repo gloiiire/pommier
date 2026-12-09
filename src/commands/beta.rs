@@ -36,9 +36,10 @@ pub fn run(ctx: &Context, req: BetaRequest) -> Result<Outcome, Failure> {
 fn notes_locale(app: &App, wanted: Option<&str>) -> Result<Locale, Failure> {
     match wanted {
         Some(code) => Ok(code.parse()?),
-        None => app.primary_locale.clone().ok_or_else(|| {
-            Failure::new("No locale for the test notes").hint("pass --locale fr-FR").code("usage")
-        }),
+        None => app
+            .primary_locale
+            .clone()
+            .ok_or_else(|| Failure::new("No locale for the test notes").hint("pass --locale fr-FR").code("usage")),
     }
 }
 

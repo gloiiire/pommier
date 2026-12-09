@@ -47,7 +47,10 @@ struct ScreenshotSet {
 fn read_screenshots(file: &StoreFile, base: &Path, platform: Platform) -> Result<Vec<ScreenshotSet>, Failure> {
     let Some(types) = file.screenshots.get(platform.apple_code()) else {
         return Err(Failure::new(format!("The store file has no screenshots for {}", platform.apple_code()))
-            .hint(format!("add \"screenshots\": {{ \"{}\": {{ \"<DISPLAY_TYPE>\": \"<dir>\" }} }}", platform.apple_code()))
+            .hint(format!(
+                "add \"screenshots\": {{ \"{}\": {{ \"<DISPLAY_TYPE>\": \"<dir>\" }} }}",
+                platform.apple_code()
+            ))
             .code("invalid-store-file"));
     };
     let mut sets = Vec::new();
@@ -113,7 +116,13 @@ fn run_with(
             Some(id)
         }
         VersionPlan::Taken { state } => {
-            ctx.result(line(Icon::Warning, "Version", &req.version, &state, Some("not editable — version texts skipped")));
+            ctx.result(line(
+                Icon::Warning,
+                "Version",
+                &req.version,
+                &state,
+                Some("not editable — version texts skipped"),
+            ));
             ctx.say(sub_line("next", "raise the version number to open the next one"));
             None
         }
@@ -150,6 +159,31 @@ fn run_with(
         store.set_content_rights(&app, rights)?;
         ctx.say(line(Icon::Success, "Rights", rights, "Declared", None));
     }
+    if let Some(category) = &file.category {
+        let done = store.set_category(&app, category)?;
+        ctx.say(line(
+            if done { Icon::Success } else { Icon::Warning },
+            "Category",
+            category,
+            if done { "Set" } else { "Skipped" },
+            None,
+        ));
+    }
+    if let Some(answers) = &file.age_rating {
+        let done = store.set_age_rating(&app, answers)?;
+        let detail = format!("{} answers", answers.len());
+        ctx.say(line(
+            if done { Icon::Success } else { Icon::Warning },
+            "Age",
+            "rating",
+            if done { "Set" } else { "Skipped" },
+            Some(&detail),
+        ));
+    }
+    if let Some(price) = &file.price {
+        store.set_free(&app, &price.base_territory)?;
+        ctx.say(line(Icon::Success, "Price", "free", "Set", Some(&price.base_territory)));
+    }
 
     // ── Les captures, sur une langue **nommée**
     let mut uploaded = 0;
@@ -160,13 +194,21 @@ fn run_with(
                 let wanted: Locale = match &req.screenshots_locale {
                     Some(code) => code.parse()?,
                     None => app.primary_locale.clone().ok_or_else(|| {
-                        Failure::new("No locale for the screenshots").hint("pass --screenshots-locale fr-FR").code("usage")
+                        Failure::new("No locale for the screenshots")
+                            .hint("pass --screenshots-locale fr-FR")
+                            .code("usage")
                     })?,
                 };
                 let localization = store.localizations(v)?.by_code(&wanted)?.id.clone();
                 for set in &shots {
                     let n = store.replace_screenshots(&localization, &set.display_type, &set.files)?;
-                    ctx.say(line(Icon::Success, "Shots", &set.display_type, "Replaced", Some(&format!("{n} on {wanted}"))));
+                    ctx.say(line(
+                        Icon::Success,
+                        "Shots",
+                        &set.display_type,
+                        "Replaced",
+                        Some(&format!("{n} on {wanted}")),
+                    ));
                     uploaded += n;
                 }
             }

@@ -84,10 +84,12 @@ impl ImageState {
     pub fn family(&self) -> ImageFamily {
         match self.0.as_str() {
             "AWAITING_UPLOAD" | "UPLOAD_COMPLETE" | "PROCESSING" => ImageFamily::InTransit,
-            "PREPARE_FOR_SUBMISSION" => ImageFamily::Ready,
-            "READY_FOR_REVIEW" | "WAITING_FOR_REVIEW" | "IN_REVIEW" | "ACCEPTED" | "APPROVED" | "ARCHIVED" => {
-                ImageFamily::Submitted
-            }
+            // `READY_FOR_REVIEW` est **prête à soumettre**, pas partie : chez
+            // Pinkha, des images placées y étaient, et le filtre qui la rangeait
+            // parmi les « parties » a écrit « rien à joindre » à tort. Non
+            // mesuré directement ; une image déjà jointe rend un 409, toléré.
+            "PREPARE_FOR_SUBMISSION" | "READY_FOR_REVIEW" => ImageFamily::Ready,
+            "WAITING_FOR_REVIEW" | "IN_REVIEW" | "ACCEPTED" | "APPROVED" | "ARCHIVED" => ImageFamily::Submitted,
             "REJECTED" | "FAILED" => ImageFamily::Rejected,
             _ => ImageFamily::Unknown,
         }

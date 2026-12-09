@@ -128,7 +128,16 @@ pub trait Releases {
     fn screenshot_count(&self, version: &VersionId) -> Option<usize>;
     /// Ouvre (ou reprend) la soumission de la plateforme, y dépose la
     /// version, l'envoie. Rend l'état d'arrivée.
-    fn submit_version(&self, app: &App, platform: Platform, version: &VersionId) -> Result<String, Error>;
+    /// `images` : les images de l'Asset Library à joindre **à la même**
+    /// soumission — Apple n'en accepte qu'une ouverte par plateforme, la
+    /// vitrine part donc avec la version.
+    fn submit_version(
+        &self,
+        app: &App,
+        platform: Platform,
+        version: &VersionId,
+        images: &[super::showcase::ImageId],
+    ) -> Result<String, Error>;
 }
 
 pub trait Listing {
@@ -151,6 +160,12 @@ pub trait Listing {
         privacy_url: Option<&str>,
     ) -> Result<bool, Error>;
     fn set_content_rights(&self, app: &App, value: &str) -> Result<(), Error>;
+    /// Catégorie et questionnaire d'âge vivent sur la fiche d'app modifiable.
+    /// `Ok(false)` : aucune n'est modifiable.
+    fn set_category(&self, app: &App, category: &str) -> Result<bool, Error>;
+    fn set_age_rating(&self, app: &App, answers: &serde_json::Map<String, serde_json::Value>) -> Result<bool, Error>;
+    /// Le palier à zéro du territoire, de maintenant à toujours.
+    fn set_free(&self, app: &App, base_territory: &str) -> Result<(), Error>;
     /// Remplace le jeu de ce type par ces fichiers (nom, octets). Une
     /// version hérite des captures de la précédente : créer à côté
     /// empilerait un second jeu, et Apple servirait l'ancien.

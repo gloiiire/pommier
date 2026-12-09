@@ -119,8 +119,7 @@ pub enum VersionPlan {
 /// viderait la liste, et l'on créerait une version de plus à chaque passage.
 pub fn plan_version(versions: &[Version], platform: Platform, number: &str) -> Result<VersionPlan, Error> {
     let mine: Vec<&Version> = versions.iter().filter(|v| v.platform.is_none_or(|p| p == platform)).collect();
-    let editable: Vec<&&Version> =
-        mine.iter().filter(|v| v.state.family() == super::StateFamily::Editable).collect();
+    let editable: Vec<&&Version> = mine.iter().filter(|v| v.state.family() == super::StateFamily::Editable).collect();
     match editable.as_slice() {
         [v] if v.number == number => Ok(VersionPlan::Reuse(v.id.clone())),
         [v] => Ok(VersionPlan::Rename { id: v.id.clone(), from: v.number.clone() }),
@@ -185,7 +184,10 @@ mod tests {
             v("mac", "1.0", Some(Platform::MacOs), "PREPARE_FOR_SUBMISSION"),
         ];
         assert_eq!(plan_version(&vs, Platform::Ios, "1.0.5").expect("plan"), VersionPlan::Create);
-        assert_eq!(plan_version(&vs, Platform::MacOs, "1.0").expect("plan"), VersionPlan::Reuse(VersionId("mac".into())));
+        assert_eq!(
+            plan_version(&vs, Platform::MacOs, "1.0").expect("plan"),
+            VersionPlan::Reuse(VersionId("mac".into()))
+        );
     }
 
     /// Le cas du 4 décembre 2026 : un brouillon au mauvais numéro se renomme.
@@ -217,7 +219,10 @@ mod tests {
 
     #[test]
     fn first_version_is_per_platform() {
-        let vs = [v("ios", "1.0", Some(Platform::Ios), "READY_FOR_SALE"), v("mac", "1.0", Some(Platform::MacOs), "PREPARE_FOR_SUBMISSION")];
+        let vs = [
+            v("ios", "1.0", Some(Platform::Ios), "READY_FOR_SALE"),
+            v("mac", "1.0", Some(Platform::MacOs), "PREPARE_FOR_SUBMISSION"),
+        ];
         assert!(is_first_version(&vs, Platform::MacOs, &VersionId("mac".into())));
         assert!(!is_first_version(&vs, Platform::Ios, &VersionId("new".into())));
     }

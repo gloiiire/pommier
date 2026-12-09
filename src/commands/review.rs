@@ -14,7 +14,7 @@
 use serde_json::{Value, json};
 
 use super::{Context, Outcome};
-use crate::asc::{string, Asc};
+use crate::asc::{Asc, string};
 use crate::domain::port::AppStore;
 use crate::domain::{Platform, newest_first};
 use crate::ui::{Failure, Icon, empty, line, sub_line};
@@ -43,7 +43,17 @@ pub fn run(ctx: &Context, platform: Platform, limit: usize) -> Result<Outcome, F
         Some(d) => {
             let demo = d.pointer("/attributes/demoAccountRequired").and_then(Value::as_bool).unwrap_or(false);
             let notes = chars(d, "/attributes/betaAppReviewNotes");
-            ctx.result(line(Icon::Item, "Beta info", "contact", filled(d, "/attributes/contactEmail"), Some(&format!("phone {} · demo account {} · notes {notes} chars", filled(d, "/attributes/contactPhone"), if demo { "required" } else { "no" }))));
+            ctx.result(line(
+                Icon::Item,
+                "Beta info",
+                "contact",
+                filled(d, "/attributes/contactEmail"),
+                Some(&format!(
+                    "phone {} · demo account {} · notes {notes} chars",
+                    filled(d, "/attributes/contactPhone"),
+                    if demo { "required" } else { "no" }
+                )),
+            ));
             json!({ "contact_email": filled(d, "/attributes/contactEmail"), "contact_phone": filled(d, "/attributes/contactPhone"), "demo_account_required": demo, "notes_chars": notes })
         }
     };
@@ -76,8 +86,15 @@ pub fn run(ctx: &Context, platform: Platform, limit: usize) -> Result<Outcome, F
         let number = string(b, "/attributes/version").unwrap_or_default();
         let processing = string(b, "/attributes/processingState").unwrap_or_default();
         let icon = if expired { Icon::Warning } else { Icon::Item };
-        ctx.result(line(icon, "Build", &number, &processing, Some(&format!("beta review {beta}{}", if expired { " · expired" } else { "" }))));
-        builds_json.push(json!({ "number": number, "processing": processing, "beta_review": beta, "expired": expired }));
+        ctx.result(line(
+            icon,
+            "Build",
+            &number,
+            &processing,
+            Some(&format!("beta review {beta}{}", if expired { " · expired" } else { "" })),
+        ));
+        builds_json
+            .push(json!({ "number": number, "processing": processing, "beta_review": beta, "expired": expired }));
     }
 
     // ── Les versions App Store, leur fiche de revue et le build jugé
@@ -96,7 +113,16 @@ pub fn run(ctx: &Context, platform: Platform, limit: usize) -> Result<Outcome, F
         let detail_json = match &detail {
             Some(d) => {
                 let demo = d.pointer("/attributes/demoAccountRequired").and_then(Value::as_bool).unwrap_or(false);
-                ctx.result(sub_line("review", &format!("contact {} · phone {} · notes {} chars · demo account {}", filled(d, "/attributes/contactEmail"), filled(d, "/attributes/contactPhone"), chars(d, "/attributes/notes"), if demo { "required" } else { "no" })));
+                ctx.result(sub_line(
+                    "review",
+                    &format!(
+                        "contact {} · phone {} · notes {} chars · demo account {}",
+                        filled(d, "/attributes/contactEmail"),
+                        filled(d, "/attributes/contactPhone"),
+                        chars(d, "/attributes/notes"),
+                        if demo { "required" } else { "no" }
+                    ),
+                ));
                 json!({ "contact_email": filled(d, "/attributes/contactEmail"), "contact_phone": filled(d, "/attributes/contactPhone"), "notes_chars": chars(d, "/attributes/notes"), "demo_account_required": demo })
             }
             None => {
@@ -109,7 +135,10 @@ pub fn run(ctx: &Context, platform: Platform, limit: usize) -> Result<Outcome, F
         // celui-là, pas le dernier, qu'Apple juge.
         let judged = c.get(&format!("v1/appStoreVersions/{}/build", v.id.0), &[]).ok().and_then(|b| {
             let d = b.get("data").filter(|d| !d.is_null())?.clone();
-            Some((string(&d, "/attributes/version").unwrap_or_default(), string(&d, "/attributes/uploadedDate").unwrap_or_default()))
+            Some((
+                string(&d, "/attributes/version").unwrap_or_default(),
+                string(&d, "/attributes/uploadedDate").unwrap_or_default(),
+            ))
         });
         match &judged {
             Some((n, date)) => ctx.result(sub_line("build", &format!("{n} — uploaded {date}"))),
@@ -119,7 +148,10 @@ pub fn run(ctx: &Context, platform: Platform, limit: usize) -> Result<Outcome, F
     }
 
     // ── Les soumissions — ce qu'App Store Connect montre dans « App Review »
-    let submissions = c.get("v1/reviewSubmissions", &[("filter[app]", app_id), ("filter[platform]", platform.apple_code()), ("limit", "5")])?;
+    let submissions = c.get(
+        "v1/reviewSubmissions",
+        &[("filter[app]", app_id), ("filter[platform]", platform.apple_code()), ("limit", "5")],
+    )?;
     let mut submissions_json = Vec::new();
     for s in submissions.get("data").and_then(Value::as_array).cloned().unwrap_or_default() {
         let state = string(&s, "/attributes/state").unwrap_or_default();
@@ -132,9 +164,17 @@ pub fn run(ctx: &Context, platform: Platform, limit: usize) -> Result<Outcome, F
             let kinds: Vec<String> = item
                 .get("relationships")
                 .and_then(Value::as_object)
-                .map(|r| r.iter().filter(|(_, v)| v.get("data").is_some_and(|d| !d.is_null())).map(|(k, _)| k.clone()).collect())
+                .map(|r| {
+                    r.iter()
+                        .filter(|(_, v)| v.get("data").is_some_and(|d| !d.is_null()))
+                        .map(|(k, _)| k.clone())
+                        .collect()
+                })
                 .unwrap_or_default();
-            ctx.result(sub_line("item", &format!("{item_state} · {}", if kinds.is_empty() { "—".into() } else { kinds.join(", ") })));
+            ctx.result(sub_line(
+                "item",
+                &format!("{item_state} · {}", if kinds.is_empty() { "—".into() } else { kinds.join(", ") }),
+            ));
             items_json.push(json!({ "state": item_state, "contains": kinds }));
         }
         submissions_json.push(json!({ "state": state, "submitted": date, "items": items_json }));

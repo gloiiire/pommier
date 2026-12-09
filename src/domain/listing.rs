@@ -41,6 +41,12 @@ pub struct StoreFile {
     #[serde(default)]
     pub locales: BTreeMap<String, LocaleText>,
     pub content_rights: Option<String>,
+    /// `appCategories` : `PRODUCTIVITY`, `REFERENCE`, `BOOKS`…
+    pub category: Option<String>,
+    /// Le questionnaire d'âge, **tel qu'Apple nomme ses champs**
+    /// (`ageRatingDeclarations`) — passé tel quel, rien n'est deviné ici.
+    pub age_rating: Option<serde_json::Map<String, serde_json::Value>>,
+    pub price: Option<Price>,
     pub review: Option<ReviewInfo>,
     /// Plateforme Apple (`IOS`, `MAC_OS`) → type d'affichage
     /// (`APP_IPHONE_67`…) → dossier de PNG, relatif au fichier.
@@ -61,6 +67,18 @@ pub struct LocaleText {
     /// Numéro de version → texte ; `default` sert aux versions absentes.
     #[serde(default)]
     pub whats_new: BTreeMap<String, String>,
+}
+
+/// Le prix. Seule la gratuité est prise en charge : un prix payant engage
+/// des paliers par territoire, et aucune app servie n'en a besoin.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Price {
+    /// `free` — toute autre valeur est refusée à la lecture du fichier.
+    pub tier: String,
+    /// Le territoire de référence (`FRA`) ; pour une app gratuite, il ne
+    /// change rien au prix, mais Apple l'exige.
+    pub base_territory: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -123,6 +141,11 @@ impl StoreFile {
                 }
             }
         }
+        if let Some(p) = &self.price
+            && p.tier != "free"
+        {
+            return Err(Error::InvalidStoreFile(format!("price.tier `{}`: only `free` is supported", p.tier)));
+        }
         if too_long.is_empty() { Ok(()) } else { Err(Error::TextTooLong(too_long)) }
     }
 }
@@ -157,10 +180,9 @@ impl VersionTexts {
 /// `$NOM` → la variable d'environnement ; toute autre valeur, telle quelle.
 pub fn resolve(value: &str) -> Result<String, Error> {
     match value.strip_prefix('$') {
-        Some(name) => std::env::var(name)
-            .ok()
-            .filter(|v| !v.trim().is_empty())
-            .ok_or_else(|| Error::MissingEnv(name.to_owned())),
+        Some(name) => {
+            std::env::var(name).ok().filter(|v| !v.trim().is_empty()).ok_or_else(|| Error::MissingEnv(name.to_owned()))
+        }
         None => Ok(value.to_owned()),
     }
 }
@@ -173,7 +195,9 @@ mod tests {
     fn a_text_over_its_limit_is_named_with_its_excess() {
         let json = r#"{"locales":{"fr-FR":{"subtitle":"un sous-titre bien trop long pour Apple"}}}"#;
         match StoreFile::parse(json) {
-            Err(Error::TextTooLong(lines)) => assert!(lines[0].starts_with("fr-FR subtitle: ") && lines[0].contains("for 30 allowed (+")),
+            Err(Error::TextTooLong(lines)) => {
+                assert!(lines[0].starts_with("fr-FR subtitle: ") && lines[0].contains("for 30 allowed (+"))
+            }
             other => panic!("attendu TextTooLong, reçu {other:?}"),
         }
     }
@@ -186,7 +210,10 @@ mod tests {
 
     #[test]
     fn unknown_fields_and_bad_locales_are_refused() {
-        assert!(matches!(StoreFile::parse(r#"{"locales":{"fr-FR":{"subtitel":"x"}}}"#), Err(Error::InvalidStoreFile(_))));
+        assert!(matches!(
+            StoreFile::parse(r#"{"locales":{"fr-FR":{"subtitel":"x"}}}"#),
+            Err(Error::InvalidStoreFile(_))
+        ));
         assert!(matches!(StoreFile::parse(r#"{"locales":{"fr_FR":{}}}"#), Err(Error::InvalidLocale(_))));
     }
 

@@ -24,6 +24,7 @@ use super::{Context, Outcome};
 use crate::domain::listing::{StoreFile, resolve};
 use crate::domain::port::{AppStore, Releases, ReviewContact};
 use crate::domain::release::{VersionPlan, is_first_version, plan_version};
+use crate::domain::showcase::ImageFamily;
 use crate::domain::{Error, Platform, VersionId};
 use crate::ui::{Failure, Icon, line, sub_line};
 
@@ -32,6 +33,8 @@ pub struct SubmitRequest {
     pub file: std::path::PathBuf,
     pub platform: Platform,
     pub wait: Wait,
+    /// Joindre les images de l'Asset Library prêtes à la même soumission.
+    pub assets: bool,
 }
 
 pub fn load_store_file(path: &Path) -> Result<StoreFile, Failure> {
@@ -65,7 +68,12 @@ pub fn run(ctx: &Context, req: SubmitRequest) -> Result<Outcome, Failure> {
     run_with(ctx, &store, &file, &req)
 }
 
-fn ensure_screenshots(store: &impl Releases, version: &VersionId, platform: Platform, ctx: &Context) -> Result<(), Failure> {
+fn ensure_screenshots(
+    store: &impl Releases,
+    version: &VersionId,
+    platform: Platform,
+    ctx: &Context,
+) -> Result<(), Failure> {
     // **En cas de panne, on laisse passer.** Une erreur de transport
     // n'apprend rien sur les captures ; refuser sur une non-réponse
     // bloquerait une soumission parfaitement valide.
@@ -146,19 +154,357 @@ pub fn run_with(
                 ctx.say(sub_line("whatsnew", &format!("{} kept", loc.locale)));
                 continue;
             }
-            let text = file
-                .locales
-                .get(loc.locale.code())
-                .and_then(|t| t.whats_new_for(&number))
-                .ok_or_else(|| Error::WhatsNewMissing { locale: loc.locale.code().to_owned(), version: number.clone() })?;
+            let text = file.locales.get(loc.locale.code()).and_then(|t| t.whats_new_for(&number)).ok_or_else(|| {
+                Error::WhatsNewMissing { locale: loc.locale.code().to_owned(), version: number.clone() }
+            })?;
             store.set_whats_new(&loc.id, text)?;
             ctx.say(sub_line("whatsnew", &format!("{} set", loc.locale)));
         }
     }
 
-    // ── 7. La soumission
-    let state = store.submit_version(&app, req.platform, &version)?;
+    // ── 7. La soumission — la vitrine part avec la version
+    //
+    // L'état de **chaque** image est écrit, jointe ou non : chez Pinkha, un
+    // filtre muet a écrit « rien à joindre » alors que les images partaient.
+    let mut images = Vec::new();
+    if req.assets {
+        let library = store.library(&app)?;
+        for image in store.images(&library)? {
+            let joins = image.state.family() == ImageFamily::Ready;
+            let status = if joins { "Joins" } else { "Stays" };
+            ctx.say(line(Icon::Item, "Image", &image.file_name, status, Some(&image.state.0)));
+            if joins {
+                images.push(image.id);
+            }
+        }
+    }
+    let state = store.submit_version(&app, req.platform, &version, &images)?;
     ctx.result(line(Icon::Success, "Submitted", &number, &state, Some(req.platform.label())));
-    ctx.emit(&json!({ "version": number, "version_id": version.0, "build": build.id.0, "state": state, "first_version": first }));
+    let joined: Vec<&str> = images.iter().map(|i| i.0.as_str()).collect();
+    ctx.emit(&json!({ "version": number, "version_id": version.0, "build": build.id.0, "state": state, "first_version": first, "images": joined }));
     Ok(Outcome::Done)
+}
+
+#[cfg(test)]
+mod tests {
+    //! `submit` contre un faux App Store qui journalise chaque écriture.
+    //! Ce que ces épreuves gardent : les refus avant toute écriture, et ce
+    //! qu'une main a écrit qui n'est jamais remplacé.
+
+    use std::cell::RefCell;
+
+    use super::*;
+    use crate::commands::build::Wait;
+    use crate::config::{Config, File};
+    use crate::domain::port::{LocalizedVersion, ReviewDetail};
+    use crate::domain::release::{BetaGroup, BetaGroupId, Build, BuildId, Processing};
+    use crate::domain::showcase::{Image, ImageId, ImageState, LibraryId, Placement, Reservation, UploadOperation};
+    use crate::domain::{App, AppId, Locale, LocalizationId, Localizations, Version, VersionState};
+
+    struct Fake {
+        versions: Vec<Version>,
+        screenshots: Option<usize>,
+        notes: String,
+        whats_new: Vec<(&'static str, &'static str)>,
+        images: Vec<Image>,
+        writes: RefCell<Vec<String>>,
+    }
+
+    impl Fake {
+        fn new() -> Self {
+            Fake {
+                versions: vec![
+                    version("v1", "1.0.9", "READY_FOR_SALE"),
+                    version("v2", "1.0.10", "PREPARE_FOR_SUBMISSION"),
+                ],
+                screenshots: Some(8),
+                notes: String::new(),
+                whats_new: vec![("en-US", ""), ("fr-FR", "")],
+                images: vec![],
+                writes: RefCell::new(vec![]),
+            }
+        }
+        fn log(&self, w: impl Into<String>) {
+            self.writes.borrow_mut().push(w.into());
+        }
+        fn writes(&self) -> Vec<String> {
+            self.writes.borrow().clone()
+        }
+    }
+
+    fn version(id: &str, number: &str, state: &str) -> Version {
+        Version {
+            id: VersionId(id.into()),
+            number: number.into(),
+            platform: Some(Platform::Ios),
+            state: VersionState(state.into()),
+            created: String::new(),
+        }
+    }
+
+    fn unused<T>() -> Result<T, Error> {
+        Err(Error::UnreadableResponse { path: "fake".into(), cause: "not used by these tests".into() })
+    }
+
+    impl AppStore for Fake {
+        fn apps(&self) -> Result<Vec<App>, Error> {
+            unused()
+        }
+        fn app(&self, bundle_id: &str) -> Result<App, Error> {
+            Ok(App {
+                id: AppId("app".into()),
+                name: "T".into(),
+                bundle_id: bundle_id.into(),
+                primary_locale: "fr-FR".parse().ok(),
+            })
+        }
+        fn versions(&self, _: &App) -> Result<Vec<Version>, Error> {
+            Ok(self.versions.clone())
+        }
+        fn localizations(&self, _: &VersionId) -> Result<Localizations, Error> {
+            unused()
+        }
+        fn library(&self, _: &App) -> Result<LibraryId, Error> {
+            Ok(LibraryId("lib".into()))
+        }
+        fn images(&self, _: &LibraryId) -> Result<Vec<Image>, Error> {
+            Ok(self.images.clone())
+        }
+        fn image(&self, _: &ImageId) -> Result<Image, Error> {
+            unused()
+        }
+        fn reserve(&self, _: &LibraryId, _: &str, _: usize) -> Result<Reservation, Error> {
+            unused()
+        }
+        fn upload(&self, _: &UploadOperation, _: &[u8]) -> Result<(), Error> {
+            unused()
+        }
+        fn commit(&self, _: &ImageId) -> Result<(), Error> {
+            unused()
+        }
+        fn place(&self, _: &Placement) -> Result<(), Error> {
+            unused()
+        }
+        fn submit(&self, _: &App, _: Platform, _: &[ImageId]) -> Result<String, Error> {
+            unused()
+        }
+    }
+
+    impl Releases for Fake {
+        fn build(&self, _: &App, number: &str, _: Platform) -> Result<Option<Build>, Error> {
+            Ok(Some(Build {
+                id: BuildId("b".into()),
+                number: number.into(),
+                state: "VALID".into(),
+                processing: Processing::Valid,
+            }))
+        }
+        fn build_version_string(&self, _: &BuildId) -> Result<String, Error> {
+            Ok("1.0.10".into())
+        }
+        fn beta_groups(&self, _: &App) -> Result<Vec<BetaGroup>, Error> {
+            unused()
+        }
+        fn set_beta_notes(&self, _: &BuildId, _: &Locale, _: &str) -> Result<usize, Error> {
+            unused()
+        }
+        fn add_to_beta_group(&self, _: &BetaGroupId, _: &BuildId) -> Result<(), Error> {
+            unused()
+        }
+        fn beta_review_state(&self, _: &BuildId) -> Result<Option<String>, Error> {
+            unused()
+        }
+        fn request_beta_review(&self, _: &BuildId) -> Result<Option<String>, Error> {
+            unused()
+        }
+        fn create_version(&self, _: &App, _: Platform, number: &str) -> Result<VersionId, Error> {
+            self.log(format!("create {number}"));
+            Ok(VersionId("new".into()))
+        }
+        fn rename_version(&self, v: &VersionId, number: &str) -> Result<(), Error> {
+            self.log(format!("rename {} {number}", v.0));
+            Ok(())
+        }
+        fn review_detail(&self, _: &VersionId) -> Result<Option<ReviewDetail>, Error> {
+            Ok(Some(ReviewDetail { id: "rd".into(), notes: self.notes.clone() }))
+        }
+        fn save_review_detail(&self, _: &VersionId, _: Option<&str>, c: &ReviewContact) -> Result<(), Error> {
+            self.log(format!("review notes={}", c.notes.as_deref().unwrap_or("<kept>")));
+            Ok(())
+        }
+        fn attach_build(&self, v: &VersionId, b: &BuildId) -> Result<(), Error> {
+            self.log(format!("attach {} {}", b.0, v.0));
+            Ok(())
+        }
+        fn localized_versions(&self, _: &VersionId) -> Result<Vec<LocalizedVersion>, Error> {
+            self.whats_new
+                .iter()
+                .map(|(code, text)| {
+                    Ok(LocalizedVersion {
+                        id: LocalizationId(format!("loc-{code}")),
+                        locale: code.parse()?,
+                        whats_new: (*text).into(),
+                    })
+                })
+                .collect()
+        }
+        fn set_whats_new(&self, l: &LocalizationId, text: &str) -> Result<(), Error> {
+            self.log(format!("whatsnew {} {text}", l.0));
+            Ok(())
+        }
+        fn screenshot_count(&self, _: &VersionId) -> Option<usize> {
+            self.screenshots
+        }
+        fn submit_version(&self, _: &App, _: Platform, v: &VersionId, images: &[ImageId]) -> Result<String, Error> {
+            self.log(format!("submit {} images={}", v.0, images.len()));
+            Ok("WAITING_FOR_REVIEW".into())
+        }
+    }
+
+    fn file() -> StoreFile {
+        StoreFile::parse(
+            r#"{
+              "locales": {
+                "fr-FR": { "whats_new": { "1.0.10": "Nouveau" } },
+                "en-US": { "whats_new": { "default": "New" } }
+              },
+              "review": {
+                "contact_first_name": "A", "contact_last_name": "B",
+                "contact_email": "a@example.com", "contact_phone": "+33 6 00 00 00 00",
+                "notes": "Notes semées"
+              }
+            }"#,
+        )
+        .expect("fichier de test valide")
+    }
+
+    fn ctx() -> Context {
+        Context {
+            app_flag: Some("com.example.App".into()),
+            json: false,
+            quiet: true,
+            verbose: false,
+            config: Config { dir: std::env::temp_dir(), file: File::default() },
+        }
+    }
+
+    fn request() -> SubmitRequest {
+        SubmitRequest {
+            number: "261210.0900".into(),
+            file: "store.json".into(),
+            platform: Platform::Ios,
+            wait: Wait { minutes: 1, named: true },
+            assets: false,
+        }
+    }
+
+    #[test]
+    fn a_full_submission_in_order() {
+        let fake = Fake::new();
+        run_with(&ctx(), &fake, &file(), &request()).expect("soumission");
+        assert_eq!(
+            fake.writes(),
+            [
+                "review notes=Notes semées",
+                "attach b v2",
+                "whatsnew loc-en-US New",
+                "whatsnew loc-fr-FR Nouveau",
+                "submit v2 images=0",
+            ]
+        );
+    }
+
+    #[test]
+    fn hand_written_notes_and_whats_new_are_never_replaced() {
+        let mut fake = Fake::new();
+        fake.notes = "Trois mille caractères écrits à la main".into();
+        fake.whats_new = vec![("fr-FR", "Écrit à la main"), ("en-US", "")];
+        run_with(&ctx(), &fake, &file(), &request()).expect("soumission");
+        let w = fake.writes();
+        assert!(w.contains(&"review notes=<kept>".to_string()));
+        assert!(!w.iter().any(|x| x.starts_with("whatsnew loc-fr-FR")));
+        assert!(w.contains(&"whatsnew loc-en-US New".to_string()));
+    }
+
+    #[test]
+    fn no_screenshots_refuses_before_any_write() {
+        let mut fake = Fake::new();
+        fake.screenshots = Some(0);
+        let f = run_with(&ctx(), &fake, &file(), &request()).expect_err("aucune capture");
+        assert_eq!(f.code, Some("no-screenshots"));
+        assert!(fake.writes().is_empty(), "{:?}", fake.writes());
+    }
+
+    #[test]
+    fn unknown_screenshot_count_lets_it_through() {
+        let mut fake = Fake::new();
+        fake.screenshots = None;
+        run_with(&ctx(), &fake, &file(), &request()).expect("une non-réponse ne bloque pas");
+    }
+
+    #[test]
+    fn a_released_number_is_refused_before_any_write() {
+        let mut fake = Fake::new();
+        fake.versions = vec![version("v1", "1.0.10", "READY_FOR_SALE")];
+        let f = run_with(&ctx(), &fake, &file(), &request()).expect_err("numéro pris");
+        assert_eq!(f.code, Some("version-taken"));
+        assert!(fake.writes().is_empty());
+    }
+
+    #[test]
+    fn a_draft_with_another_number_is_renamed_not_duplicated() {
+        let mut fake = Fake::new();
+        fake.versions = vec![version("v1", "1.0.9", "READY_FOR_SALE"), version("d", "1.0.8", "PREPARE_FOR_SUBMISSION")];
+        run_with(&ctx(), &fake, &file(), &request()).expect("soumission");
+        assert_eq!(fake.writes()[0], "rename d 1.0.10");
+        assert!(!fake.writes().iter().any(|w| w.starts_with("create")));
+    }
+
+    #[test]
+    fn a_missing_whats_new_names_the_locale() {
+        let mut fake = Fake::new();
+        fake.whats_new = vec![("he", "")];
+        let f = run_with(&ctx(), &fake, &file(), &request()).expect_err("pas de texte pour he");
+        assert_eq!(f.code, Some("whats-new-missing"));
+        assert!(f.what.contains("he"));
+    }
+
+    #[test]
+    fn the_first_version_gets_no_whats_new() {
+        let mut fake = Fake::new();
+        fake.versions = vec![];
+        run_with(&ctx(), &fake, &file(), &request()).expect("première version");
+        let w = fake.writes();
+        assert_eq!(w[0], "create 1.0.10");
+        assert!(!w.iter().any(|x| x.starts_with("whatsnew")));
+    }
+
+    #[test]
+    fn assets_join_only_ready_images() {
+        let mut fake = Fake::new();
+        let image = |id: &str, state: &str| Image {
+            id: ImageId(id.into()),
+            file_name: format!("{id}.png"),
+            state: ImageState(state.into()),
+        };
+        fake.images =
+            vec![image("a", "PREPARE_FOR_SUBMISSION"), image("b", "READY_FOR_REVIEW"), image("c", "APPROVED")];
+        let mut req = request();
+        req.assets = true;
+        run_with(&ctx(), &fake, &file(), &req).expect("soumission");
+        assert!(fake.writes().contains(&"submit v2 images=2".to_string()));
+    }
+
+    #[test]
+    fn a_missing_contact_secret_fails_before_apple() {
+        let f = StoreFile::parse(
+            r#"{ "review": { "contact_first_name": "A", "contact_last_name": "B",
+                 "contact_email": "$POMMIER_TEST_SURELY_UNSET", "contact_phone": "+33" } }"#,
+        )
+        .expect("fichier");
+        let fake = Fake::new();
+        let err = run_with(&ctx(), &fake, &f, &request()).expect_err("secret absent");
+        assert_eq!(err.code, Some("missing-env"));
+        assert!(fake.writes().is_empty());
+    }
 }

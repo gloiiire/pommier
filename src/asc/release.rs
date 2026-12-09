@@ -10,12 +10,31 @@ use serde_json::{Value, json};
 use super::{Asc, require, string};
 use crate::domain::port::{LocalizedVersion, Releases, ReviewContact, ReviewDetail};
 use crate::domain::release::{BetaGroup, BetaGroupId, Build, BuildId, Processing};
+use crate::domain::showcase::ImageId;
 use crate::domain::{App, Error, Locale, LocalizationId, Platform, VersionId};
 
 /// Un build tout juste traité n'est pas toujours rattachable à la seconde :
 /// Apple le propage. On réessaie, sans masquer un refus qui dure.
 const ATTACH_ATTEMPTS: u32 = 6;
 const ATTACH_PAUSE: Duration = Duration::from_secs(15);
+
+/// Le service qui dit un build `VALID` et celui qui gère les groupes de bêta
+/// ne le voient pas au même moment (Pinkha, 3 et 9 décembre 2026) :
+///
+/// ```text
+/// 404 sur betaGroups/…/relationships/builds :
+///   · There is no resource of type 'builds' with id '…'
+/// ```
+///
+/// On attend **ce motif-là** seulement ; tout autre refus passe tout de suite.
+const NOT_PROPAGATED: &str = "There is no resource of type 'builds'";
+const GROUP_ATTEMPTS: u32 = 20;
+const GROUP_PAUSE: Duration = Duration::from_secs(30);
+
+fn not_propagated(e: &Error) -> bool {
+    matches!(e, Error::Apple { status: 404, details, raw, .. }
+        if raw.contains(NOT_PROPAGATED) || details.iter().any(|d| d.detail.contains(NOT_PROPAGATED)))
+}
 
 fn is_tolerated_beta_refusal(e: &Error) -> bool {
     match e {
@@ -25,7 +44,8 @@ fn is_tolerated_beta_refusal(e: &Error) -> bool {
         // On tolère le **motif**, pas le code : un 422 dit aussi qu'il manque
         // une information de test, ce qui ne se résout jamais tout seul.
         Error::Apple { details, raw, .. } => {
-            raw.contains("already in beta review") || details.iter().any(|d| d.detail.contains("already in beta review"))
+            raw.contains("already in beta review")
+                || details.iter().any(|d| d.detail.contains("already in beta review"))
         }
         _ => false,
     }
@@ -87,7 +107,8 @@ impl Releases for Asc {
         }
         for loc in &existing {
             let id = require(loc, "/id", path)?;
-            let body = json!({ "data": { "type": "betaBuildLocalizations", "id": id, "attributes": { "whatsNew": notes } } });
+            let body =
+                json!({ "data": { "type": "betaBuildLocalizations", "id": id, "attributes": { "whatsNew": notes } } });
             self.client.patch(&format!("{path}/{id}"), &body)?;
         }
         Ok(existing.len())
@@ -95,9 +116,17 @@ impl Releases for Asc {
 
     fn add_to_beta_group(&self, group: &BetaGroupId, build: &BuildId) -> Result<(), Error> {
         let body = json!({ "data": [ { "type": "builds", "id": build.0 } ] });
-        match self.client.post(&format!("v1/betaGroups/{}/relationships/builds", group.0), &body) {
-            Ok(_) | Err(Error::Apple { status: 409, .. }) => Ok(()),
-            Err(e) => Err(e),
+        let path = format!("v1/betaGroups/{}/relationships/builds", group.0);
+        let mut attempt = 1;
+        loop {
+            match self.client.post(&path, &body) {
+                Ok(_) | Err(Error::Apple { status: 409, .. }) => return Ok(()),
+                Err(e) if not_propagated(&e) && attempt < GROUP_ATTEMPTS => {
+                    attempt += 1;
+                    thread::sleep(GROUP_PAUSE);
+                }
+                Err(e) => return Err(e),
+            }
         }
     }
 
@@ -131,8 +160,7 @@ impl Releases for Asc {
     }
 
     fn rename_version(&self, version: &VersionId, number: &str) -> Result<(), Error> {
-        let body =
-            json!({ "data": { "type": "appStoreVersions", "id": version.0, "attributes": { "versionString": number } } });
+        let body = json!({ "data": { "type": "appStoreVersions", "id": version.0, "attributes": { "versionString": number } } });
         self.client.patch(&format!("v1/appStoreVersions/{}", version.0), &body).map(drop)
     }
 
@@ -219,9 +247,13 @@ impl Releases for Asc {
 
     fn screenshot_count(&self, version: &VersionId) -> Option<usize> {
         let mut total = 0;
-        for loc in self.client.get_all(&format!("v1/appStoreVersions/{}/appStoreVersionLocalizations", version.0), &[]).ok()? {
+        for loc in
+            self.client.get_all(&format!("v1/appStoreVersions/{}/appStoreVersionLocalizations", version.0), &[]).ok()?
+        {
             let loc_id = string(&loc, "/id")?;
-            for set in self.client.get_all(&format!("v1/appStoreVersionLocalizations/{loc_id}/appScreenshotSets"), &[]).ok()? {
+            for set in
+                self.client.get_all(&format!("v1/appStoreVersionLocalizations/{loc_id}/appScreenshotSets"), &[]).ok()?
+            {
                 let set_id = string(&set, "/id")?;
                 total += self.client.get_all(&format!("v1/appScreenshotSets/{set_id}/appScreenshots"), &[]).ok()?.len();
             }
@@ -229,7 +261,13 @@ impl Releases for Asc {
         Some(total)
     }
 
-    fn submit_version(&self, app: &App, platform: Platform, version: &VersionId) -> Result<String, Error> {
+    fn submit_version(
+        &self,
+        app: &App,
+        platform: Platform,
+        version: &VersionId,
+        images: &[ImageId],
+    ) -> Result<String, Error> {
         // Une soumission ouverte est **reprise** : Apple n'en accepte qu'une en
         // cours par plateforme, et une seconde resterait vide à faire échouer
         // les suivantes. `UNRESOLVED_ISSUES` en est une aussi : celle qu'Apple
@@ -265,8 +303,25 @@ impl Releases for Asc {
             }});
             self.client.post("v1/reviewSubmissionItems", &body)?;
         }
+        let joined: Vec<String> =
+            items.iter().filter_map(|i| string(i, "/relationships/appAssetLibraryImage/data/id")).collect();
+        for image in images.iter().filter(|i| !joined.contains(&i.0)) {
+            let body = json!({ "data": {
+                "type": "reviewSubmissionItems",
+                "relationships": {
+                    "reviewSubmission": { "data": { "type": "reviewSubmissions", "id": submission } },
+                    "appAssetLibraryImage": { "data": { "type": "appAssetLibraryImages", "id": image.0 } }
+                }
+            }});
+            // 409 : l'image est déjà dans une soumission — l'état voulu.
+            match self.client.post("v1/reviewSubmissionItems", &body) {
+                Ok(_) | Err(Error::Apple { status: 409, .. }) => {}
+                Err(e) => return Err(e),
+            }
+        }
 
-        let body = json!({ "data": { "type": "reviewSubmissions", "id": submission, "attributes": { "submitted": true } } });
+        let body =
+            json!({ "data": { "type": "reviewSubmissions", "id": submission, "attributes": { "submitted": true } } });
         let response = self.client.patch(&format!("v1/reviewSubmissions/{submission}"), &body)?;
         Ok(string(&response, "/data/attributes/state").unwrap_or_else(|| "SUBMITTED".into()))
     }
@@ -282,9 +337,21 @@ mod tests {
             status,
             method: "POST".into(),
             path: "v1/betaAppReviewSubmissions".into(),
-            details: vec![AppleDetail { code: String::new(), title: String::new(), detail: detail.into(), field: None }],
+            details: vec![AppleDetail {
+                code: String::new(),
+                title: String::new(),
+                detail: detail.into(),
+                field: None,
+            }],
             raw: String::new(),
         }
+    }
+
+    #[test]
+    fn only_the_propagation_404_is_waited_for() {
+        assert!(not_propagated(&apple(404, "There is no resource of type 'builds' with id 'x'")));
+        assert!(!not_propagated(&apple(404, "There is no resource of type 'betaGroups' with id 'x'")));
+        assert!(!not_propagated(&apple(409, "There is no resource of type 'builds'")));
     }
 
     #[test]

@@ -22,6 +22,26 @@ fn present(pairs: &[(&str, &Option<String>)]) -> Map<String, Value> {
 }
 
 impl Asc {
+    /// La fiche d'app modifiable — exactement une, ou aucune.
+    fn editable_app_info(&self, app: &App) -> Result<Option<String>, Error> {
+        let path = format!("v1/apps/{}/appInfos", app.id.0);
+        let editable: Vec<String> = self
+            .client
+            .get_all(&path, &[])?
+            .iter()
+            .filter(|i| {
+                let state = string(i, "/attributes/state").or_else(|| string(i, "/attributes/appStoreState"));
+                state.is_some_and(|s| VersionState(s).family() == crate::domain::StateFamily::Editable)
+            })
+            .filter_map(|i| string(i, "/id"))
+            .collect();
+        match editable.as_slice() {
+            [] => Ok(None),
+            [one] => Ok(Some(one.clone())),
+            several => Err(Error::AmbiguousVersions(several.to_vec())),
+        }
+    }
+
     /// La localisation de cette langue parmi celles de `parent`, ou `None`.
     fn localization_id(&self, list_path: &str, locale: &Locale) -> Result<Option<String>, Error> {
         Ok(self
@@ -34,7 +54,12 @@ impl Asc {
 }
 
 impl Listing for Asc {
-    fn write_version_texts(&self, version: &VersionId, locale: &Locale, t: &VersionTexts) -> Result<LocalizationId, Error> {
+    fn write_version_texts(
+        &self,
+        version: &VersionId,
+        locale: &Locale,
+        t: &VersionTexts,
+    ) -> Result<LocalizationId, Error> {
         let attributes = present(&[
             ("description", &t.description),
             ("keywords", &t.keywords),
@@ -46,7 +71,8 @@ impl Listing for Asc {
         let list = format!("v1/appStoreVersions/{}/appStoreVersionLocalizations", version.0);
         match self.localization_id(&list, locale)? {
             Some(id) => {
-                let body = json!({ "data": { "type": "appStoreVersionLocalizations", "id": id, "attributes": attributes } });
+                let body =
+                    json!({ "data": { "type": "appStoreVersionLocalizations", "id": id, "attributes": attributes } });
                 self.client.patch(&format!("v1/appStoreVersionLocalizations/{id}"), &body)?;
                 Ok(LocalizationId(id))
             }
@@ -64,27 +90,18 @@ impl Listing for Asc {
         }
     }
 
-    fn write_app_info(&self, app: &App, locale: &Locale, subtitle: Option<&str>, privacy_url: Option<&str>) -> Result<bool, Error> {
+    fn write_app_info(
+        &self,
+        app: &App,
+        locale: &Locale,
+        subtitle: Option<&str>,
+        privacy_url: Option<&str>,
+    ) -> Result<bool, Error> {
         // **Seulement sur une fiche d'app modifiable.** `fiche.py` prenait la
         // première venue à défaut — celle de la version *en vente*, qu'Apple
         // verrouille : « The field 'subtitle' can not be modified in the
         // current state », et le script mourait avant les captures.
-        let path = format!("v1/apps/{}/appInfos", app.id.0);
-        let editable: Vec<String> = self
-            .client
-            .get_all(&path, &[])?
-            .iter()
-            .filter(|i| {
-                let state = string(i, "/attributes/state").or_else(|| string(i, "/attributes/appStoreState"));
-                state.is_some_and(|s| VersionState(s).family() == crate::domain::StateFamily::Editable)
-            })
-            .filter_map(|i| string(i, "/id"))
-            .collect();
-        let info = match editable.as_slice() {
-            [] => return Ok(false),
-            [one] => one.clone(),
-            several => return Err(Error::AmbiguousVersions(several.to_vec())),
-        };
+        let Some(info) = self.editable_app_info(app)? else { return Ok(false) };
         let attributes = present(&[
             ("subtitle", &subtitle.map(str::to_owned)),
             ("privacyPolicyUrl", &privacy_url.map(str::to_owned)),
@@ -110,11 +127,71 @@ impl Listing for Asc {
     }
 
     fn set_content_rights(&self, app: &App, value: &str) -> Result<(), Error> {
-        let body = json!({ "data": { "type": "apps", "id": app.id.0, "attributes": { "contentRightsDeclaration": value } } });
+        let body =
+            json!({ "data": { "type": "apps", "id": app.id.0, "attributes": { "contentRightsDeclaration": value } } });
         self.client.patch(&format!("v1/apps/{}", app.id.0), &body).map(drop)
     }
 
-    fn replace_screenshots(&self, localization: &LocalizationId, display_type: &str, files: &[(String, Vec<u8>)]) -> Result<usize, Error> {
+    fn set_category(&self, app: &App, category: &str) -> Result<bool, Error> {
+        let Some(info) = self.editable_app_info(app)? else { return Ok(false) };
+        let body = json!({ "data": {
+            "type": "appInfos", "id": info,
+            "relationships": { "primaryCategory": { "data": { "type": "appCategories", "id": category } } }
+        }});
+        self.client.patch(&format!("v1/appInfos/{info}"), &body)?;
+        Ok(true)
+    }
+
+    fn set_age_rating(&self, app: &App, answers: &Map<String, Value>) -> Result<bool, Error> {
+        let Some(info) = self.editable_app_info(app)? else { return Ok(false) };
+        let path = format!("v1/appInfos/{info}/ageRatingDeclaration");
+        let id = require(&self.client.get(&path, &[])?, "/data/id", &path)?;
+        let body = json!({ "data": { "type": "ageRatingDeclarations", "id": id, "attributes": answers } });
+        self.client.patch(&format!("v1/ageRatingDeclarations/{id}"), &body)?;
+        Ok(true)
+    }
+
+    fn set_free(&self, app: &App, base_territory: &str) -> Result<(), Error> {
+        let path = format!("v1/apps/{}/appPricePoints", app.id.0);
+        let points = self.client.get_all(&path, &[("filter[territory]", base_territory), ("limit", "200")])?;
+        // Apple écrit le prix en texte (`"0.0"`, `"0"`) : on compare la
+        // valeur, pas la chaîne. Aucun palier à zéro est une réponse
+        // inattendue : on s'arrête plutôt que de poser un prix au hasard.
+        let free = points
+            .iter()
+            .find(|p| string(p, "/attributes/customerPrice").and_then(|c| c.parse::<f64>().ok()) == Some(0.0))
+            .and_then(|p| string(p, "/id"))
+            .ok_or_else(|| Error::UnreadableResponse {
+                path: path.clone(),
+                cause: format!("no free price point in {base_territory}"),
+            })?;
+        // `${…}` : un identifiant local qui relie la grille à son prix inclus
+        // dans la même requête (JSON:API « included »).
+        let local = "${free}";
+        let body = json!({
+            "data": {
+                "type": "appPriceSchedules",
+                "relationships": {
+                    "app": { "data": { "type": "apps", "id": app.id.0 } },
+                    "baseTerritory": { "data": { "type": "territories", "id": base_territory } },
+                    "manualPrices": { "data": [ { "type": "appPrices", "id": local } ] }
+                }
+            },
+            "included": [ {
+                "type": "appPrices", "id": local,
+                "attributes": { "startDate": null },
+                "relationships": { "appPricePoint": { "data": { "type": "appPricePoints", "id": free } } }
+            } ]
+        });
+        self.client.post("v1/appPriceSchedules", &body).map(drop)
+    }
+
+    fn replace_screenshots(
+        &self,
+        localization: &LocalizationId,
+        display_type: &str,
+        files: &[(String, Vec<u8>)],
+    ) -> Result<usize, Error> {
         let sets = format!("v1/appStoreVersionLocalizations/{}/appScreenshotSets", localization.0);
         for old in self.client.get_all(&sets, &[])? {
             if string(&old, "/attributes/screenshotDisplayType").as_deref() == Some(display_type)
@@ -140,7 +217,10 @@ impl Listing for Asc {
             let path = "v1/appScreenshots";
             let reservation = read_reservation(&self.client.post(path, &body)?, path)?;
             if !operations_fit(&reservation.operations, bytes.len()) {
-                return Err(Error::UnreadableResponse { path: path.into(), cause: format!("upload plan does not fit {name}") });
+                return Err(Error::UnreadableResponse {
+                    path: path.into(),
+                    cause: format!("upload plan does not fit {name}"),
+                });
             }
             for op in &reservation.operations {
                 self.client.upload(&op.method, &op.url, &op.headers, &bytes[op.offset..op.offset + op.length])?;
@@ -182,8 +262,10 @@ impl Accessibility for Asc {
             .iter()
             .map(|d| {
                 let attributes = d.get("attributes").and_then(Value::as_object).cloned().unwrap_or_default();
-                let flags =
-                    attributes.iter().filter_map(|(k, v)| v.as_bool().map(|b| (k.clone(), b))).collect::<BTreeMap<_, _>>();
+                let flags = attributes
+                    .iter()
+                    .filter_map(|(k, v)| v.as_bool().map(|b| (k.clone(), b)))
+                    .collect::<BTreeMap<_, _>>();
                 Ok(Declaration {
                     id: require(d, "/id", &path)?,
                     device_family: string(d, "/attributes/deviceFamily").unwrap_or_else(|| "?".into()),

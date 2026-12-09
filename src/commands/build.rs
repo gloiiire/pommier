@@ -53,7 +53,9 @@ pub fn wait_for_build(
             Some(b) if b.processing == Processing::Failed => {
                 return Err(Error::BuildFailed { number: number.to_owned(), state: b.state }.into());
             }
-            Some(b) => ctx.say(line(Icon::Action, "Build", number, &b.state, Some(&format!("{} · waiting", platform.label())))),
+            Some(b) => {
+                ctx.say(line(Icon::Action, "Build", number, &b.state, Some(&format!("{} · waiting", platform.label()))))
+            }
             None => ctx.say(line(Icon::Action, "Build", number, "Not received yet", Some(platform.label()))),
         }
         // Pas de pause après le dernier tour : avec un seul tour (build
@@ -71,6 +73,8 @@ pub fn run(ctx: &Context, number: &str, platform: Platform, wait: Wait) -> Resul
     let app = store.app(&ctx.bundle_id()?)?;
     let build = wait_for_build(ctx, &store, &app, number, platform, wait)?;
     ctx.result(line(Icon::Success, "Build", &build.number, "Ready", Some(&build.id.0)));
-    ctx.emit(&json!({ "id": build.id.0, "number": build.number, "state": build.state, "platform": platform.apple_code() }));
+    ctx.emit(
+        &json!({ "id": build.id.0, "number": build.number, "state": build.state, "platform": platform.apple_code() }),
+    );
     Ok(Outcome::Done)
 }

@@ -42,11 +42,8 @@ pub fn normalize(name: &str) -> String {
 pub fn desired(flags: &BTreeMap<String, bool>, supports: &[String]) -> (BTreeMap<String, bool>, Vec<String>) {
     let wanted: Vec<String> = supports.iter().map(|s| normalize(s)).collect();
     let want = flags.keys().map(|name| (name.clone(), wanted.contains(&normalize(name)))).collect();
-    let unknown = supports
-        .iter()
-        .filter(|s| !flags.keys().any(|name| normalize(name) == normalize(s)))
-        .cloned()
-        .collect();
+    let unknown =
+        supports.iter().filter(|s| !flags.keys().any(|name| normalize(name) == normalize(s))).cloned().collect();
     (want, unknown)
 }
 
@@ -55,7 +52,11 @@ pub fn run(ctx: &Context, req: AccessibilityRequest) -> Result<Outcome, Failure>
     run_with(ctx, &store, &req)
 }
 
-fn run_with(ctx: &Context, store: &(impl AppStore + Accessibility), req: &AccessibilityRequest) -> Result<Outcome, Failure> {
+fn run_with(
+    ctx: &Context,
+    store: &(impl AppStore + Accessibility),
+    req: &AccessibilityRequest,
+) -> Result<Outcome, Failure> {
     let app = store.app(&ctx.bundle_id()?)?;
     let mut problems: Vec<String> = Vec::new();
 
@@ -74,17 +75,35 @@ fn run_with(ctx: &Context, store: &(impl AppStore + Accessibility), req: &Access
             match store.probe(url) {
                 Ok(200) => {
                     store.set_accessibility_url(&app, url)?;
-                    ctx.say(line(Icon::Success, "URL", url, "Set", current.as_deref().map(|c| format!("was {c}")).as_deref()));
+                    ctx.say(line(
+                        Icon::Success,
+                        "URL",
+                        url,
+                        "Set",
+                        current.as_deref().map(|c| format!("was {c}")).as_deref(),
+                    ));
                     url_state = json!("set");
                 }
                 Ok(code) => {
-                    ctx.result(line(Icon::Failure, "URL", url, &format!("Answers {code}"), Some("not set — a dead link is worse than none")));
+                    ctx.result(line(
+                        Icon::Failure,
+                        "URL",
+                        url,
+                        &format!("Answers {code}"),
+                        Some("not set — a dead link is worse than none"),
+                    ));
                     problems.push(format!("{url} answers {code}, not 200"));
                     url_state = json!("unreachable");
                 }
                 Err(e) => {
                     let f = Failure::from(e);
-                    ctx.result(line(Icon::Failure, "URL", url, "Unreachable", Some("not set — a dead link is worse than none")));
+                    ctx.result(line(
+                        Icon::Failure,
+                        "URL",
+                        url,
+                        "Unreachable",
+                        Some("not set — a dead link is worse than none"),
+                    ));
                     problems.push(format!("{url}: {}", f.reason.unwrap_or(f.what)));
                     url_state = json!("unreachable");
                 }
@@ -107,7 +126,13 @@ fn run_with(ctx: &Context, store: &(impl AppStore + Accessibility), req: &Access
         ctx.say(sub_line("flags", &d.flags.keys().cloned().collect::<Vec<_>>().join(", ")));
         let (want, unknown) = desired(&d.flags, &req.supports);
         for u in &unknown {
-            ctx.result(line(Icon::Warning, "Flag", u, "Not found", Some("no matching name in Apple's answer — not set")));
+            ctx.result(line(
+                Icon::Warning,
+                "Flag",
+                u,
+                "Not found",
+                Some("no matching name in Apple's answer — not set"),
+            ));
             problems.push(format!("{} has no flag matching {u}", d.device_family));
         }
         let changed = want != d.flags;
@@ -116,7 +141,13 @@ fn run_with(ctx: &Context, store: &(impl AppStore + Accessibility), req: &Access
         }
         let on: Vec<&String> = want.iter().filter(|(_, v)| **v).map(|(k, _)| k).collect();
         let status = if changed { "Published" } else { "Already right" };
-        ctx.result(line(Icon::Success, "Label", &d.device_family, status, Some(&format!("{} of {} declared", on.len(), want.len()))));
+        ctx.result(line(
+            Icon::Success,
+            "Label",
+            &d.device_family,
+            status,
+            Some(&format!("{} of {} declared", on.len(), want.len())),
+        ));
         report.push(json!({ "device_family": d.device_family, "changed": changed, "flags": want }));
     }
 

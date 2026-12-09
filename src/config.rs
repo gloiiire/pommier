@@ -133,9 +133,12 @@ impl Config {
     /// `ASC_PRIVATE_KEY_PATH`, ou le fichier importé par `config key`.
     /// Rend aussi le chemin lu, pour que `config` puisse le montrer.
     pub fn private_key(&self) -> Result<(Resolved<String>, Option<PathBuf>), Failure> {
-        if let Some(content) = env("ASC_PRIVATE_KEY") {
-            let r = Resolved { value: Some(token::normalize_pem(&content)), source: Source::Env("ASC_PRIVATE_KEY") };
-            return Ok((r, None));
+        // `ASC_PRIVATE_KEY_BASE64` : le nom que la CI de Pinkha emploie déjà.
+        for name in ["ASC_PRIVATE_KEY", "ASC_PRIVATE_KEY_BASE64"] {
+            if let Some(content) = env(name) {
+                let r = Resolved { value: Some(token::normalize_pem(&content)), source: Source::Env(name) };
+                return Ok((r, None));
+            }
         }
         let (path, source) = match (env("ASC_PRIVATE_KEY_PATH"), &self.file.key_file) {
             (Some(p), _) => (PathBuf::from(p), Source::Env("ASC_PRIVATE_KEY_PATH")),

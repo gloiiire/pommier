@@ -347,17 +347,33 @@ pub enum Error {
     NoEditableVersion(Platform),
     AmbiguousVersions(Vec<String>),
     // ── Les livraisons
-    BuildNotFound { number: String, platform: Platform, waited_minutes: u64 },
-    BuildFailed { number: String, state: String },
-    BetaGroupMissing { wanted: String, present: Vec<String> },
+    BuildNotFound {
+        number: String,
+        platform: Platform,
+        waited_minutes: u64,
+    },
+    BuildFailed {
+        number: String,
+        state: String,
+    },
+    BetaGroupMissing {
+        wanted: String,
+        present: Vec<String>,
+    },
     AmbiguousBetaGroups(Vec<String>),
-    VersionTaken { number: String, state: String },
+    VersionTaken {
+        number: String,
+        state: String,
+    },
     NoScreenshots(Platform),
     // ── La fiche
     InvalidStoreFile(String),
     TextTooLong(Vec<String>),
     MissingEnv(String),
-    WhatsNewMissing { locale: String, version: String },
+    WhatsNewMissing {
+        locale: String,
+        version: String,
+    },
 }
 
 #[cfg(test)]

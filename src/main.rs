@@ -102,6 +102,9 @@ enum Action {
         /// The store file (JSON) with the review contact and what's new
         #[arg(short, long, value_name = "FILE")]
         file: PathBuf,
+        /// Also join the Asset Library images that are ready to the same submission
+        #[arg(long)]
+        assets: bool,
         #[command(flatten)]
         wait: WaitArgs,
     },
@@ -336,18 +339,37 @@ fn run(cli: Cli) -> Result<Outcome, Failure> {
         }
         Some(Action::Beta { build, group, notes, locale, wait }) => commands::beta::run(
             &ctx,
-            commands::beta::BetaRequest { number: build, group, notes, locale, platform: wait.platform.into(), wait: wait.wait() },
+            commands::beta::BetaRequest {
+                number: build,
+                group,
+                notes,
+                locale,
+                platform: wait.platform.into(),
+                wait: wait.wait(),
+            },
         ),
-        Some(Action::Submit { build, file, wait }) => commands::submit::run(
+        Some(Action::Submit { build, file, assets, wait }) => commands::submit::run(
             &ctx,
-            commands::submit::SubmitRequest { number: build, file, platform: wait.platform.into(), wait: wait.wait() },
+            commands::submit::SubmitRequest {
+                number: build,
+                file,
+                platform: wait.platform.into(),
+                wait: wait.wait(),
+                assets,
+            },
         ),
-        Some(Action::Listing { action: ListingAction::Push { file, version, platform, screenshots, screenshots_locale } }) => {
-            commands::listing::run(
-                &ctx,
-                commands::listing::ListingRequest { file, version, platform: platform.into(), screenshots, screenshots_locale },
-            )
-        }
+        Some(Action::Listing {
+            action: ListingAction::Push { file, version, platform, screenshots, screenshots_locale },
+        }) => commands::listing::run(
+            &ctx,
+            commands::listing::ListingRequest {
+                file,
+                version,
+                platform: platform.into(),
+                screenshots,
+                screenshots_locale,
+            },
+        ),
         Some(Action::Accessibility { url, supports }) => {
             commands::accessibility::run(&ctx, commands::accessibility::AccessibilityRequest { url, supports })
         }
