@@ -268,6 +268,7 @@ fn dry_run(
                 &state,
                 Some("not editable — version texts skipped"),
             ));
+            taken = true;
             None
         }
     };
