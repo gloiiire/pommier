@@ -118,22 +118,46 @@ fn run_with(
         ctx.say(sub_line("create", "the first one takes a click: App Store Connect → App Accessibility"));
     }
     let mut report = Vec::new();
+    // Les noms que **une** famille au moins connaît. Une case absente d'une
+    // famille mais connue d'une autre n'est pas une faute : Apple ne propose
+    // pas *Larger Text* sur Mac (mesuré le 10 décembre 2026). Elle n'est une
+    // faute de frappe que si aucune famille ne la connaît.
+    let known: Vec<String> = declarations.iter().flat_map(|d| d.flags.keys().map(|k| normalize(k))).collect();
     for d in &declarations {
         // **On imprime ce qu'Apple rend, toujours** — même quand rien ne
         // bouge. Cette réponse est la seule source qui porte ces noms ; un
         // diagnostic qui ne parle qu'en cas d'écart se tait quand il a raison.
         ctx.say(line(Icon::Item, "Label", &d.device_family, &d.state, None));
         ctx.say(sub_line("flags", &d.flags.keys().cloned().collect::<Vec<_>>().join(", ")));
+        // **Sans `--supports`, on ne touche à rien.** Calculer « aucune case
+        // tenue » et publier effacerait l'étiquette publique de l'app pour
+        // une commande qui ne parlait que de l'adresse.
+        if req.supports.is_empty() {
+            let on = d.flags.values().filter(|v| **v).count();
+            ctx.result(line(
+                Icon::Success,
+                "Label",
+                &d.device_family,
+                "Unchanged",
+                Some(&format!("{on} of {} declared", d.flags.len())),
+            ));
+            report.push(json!({ "device_family": d.device_family, "changed": false, "flags": d.flags }));
+            continue;
+        }
         let (want, unknown) = desired(&d.flags, &req.supports);
         for u in &unknown {
-            ctx.result(line(
-                Icon::Warning,
-                "Flag",
-                u,
-                "Not found",
-                Some("no matching name in Apple's answer — not set"),
-            ));
-            problems.push(format!("{} has no flag matching {u}", d.device_family));
+            if known.contains(&normalize(u)) {
+                ctx.say(sub_line("absent", &format!("{u} is not offered on {}", d.device_family)));
+            } else {
+                ctx.result(line(
+                    Icon::Warning,
+                    "Flag",
+                    u,
+                    "Not found",
+                    Some("no family has a matching name — not set"),
+                ));
+                problems.push(format!("no declaration has a flag matching {u}"));
+            }
         }
         let changed = want != d.flags;
         if changed {
@@ -151,6 +175,8 @@ fn run_with(
         report.push(json!({ "device_family": d.device_family, "changed": changed, "flags": want }));
     }
 
+    problems.sort();
+    problems.dedup();
     ctx.emit(&json!({ "url": url_state, "declarations": report, "problems": problems }));
     if problems.is_empty() {
         Ok(Outcome::Done)
@@ -164,6 +190,16 @@ fn run_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_flag_missing_on_one_family_is_not_a_typo() {
+        // Le cas réel : Apple ne propose pas Larger Text sur Mac.
+        let mac: BTreeMap<String, bool> = [("supportsDarkInterface".to_string(), true)].into();
+        let (_, unknown) = desired(&mac, &["larger-text".into()]);
+        assert_eq!(unknown, ["larger-text"], "absent du Mac…");
+        let known = ["supportsLargerText"].map(normalize);
+        assert!(known.contains(&normalize("larger-text")), "…mais connu ailleurs : pas une faute");
+    }
 
     #[test]
     fn names_compare_in_reduced_form() {
