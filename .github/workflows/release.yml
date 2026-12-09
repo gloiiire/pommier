@@ -15,6 +15,9 @@ name: Release
 on:
   push:
     tags: ['v*']
+  # Un essai à blanc : construire et éprouver les trois binaires, sans
+  # release. Pour savoir AVANT un tag que la chaîne musl tient.
+  workflow_dispatch:
 
 permissions:
   contents: write      # gh release create
@@ -38,6 +41,7 @@ jobs:
       # Le tag, Cargo.toml et le CHANGELOG doivent dire la même version.
       # Un tag posé à la main sans `scripts/publier.sh` s'arrête ici.
       - name: Version anchors agree
+        if: github.event_name == 'push'
         run: |
           tag="${GITHUB_REF_NAME#v}"
           cargo_version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
@@ -78,12 +82,15 @@ jobs:
 
       - name: Package
         run: |
-          name="pommier-${GITHUB_REF_NAME#v}-${{ matrix.target }}"
+          version="${GITHUB_REF_NAME#v}"
+          [ "$GITHUB_EVENT_NAME" = push ] || version="dry-run"
+          name="pommier-${version}-${{ matrix.target }}"
           mkdir -p dist
           tar -czf "dist/$name.tar.gz" -C "target/${{ matrix.target }}/release" pommier
           (cd dist && shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256")
 
       - uses: actions/attest-build-provenance@v2
+        if: github.event_name == 'push'
         with:
           subject-path: dist/*.tar.gz
 
@@ -94,6 +101,7 @@ jobs:
 
   publish:
     needs: build
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6

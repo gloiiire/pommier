@@ -14,7 +14,7 @@
 use serde_json::{Value, json};
 
 use super::{Context, Outcome};
-use crate::asc::{Asc, string};
+use crate::asc::string;
 use crate::domain::port::AppStore;
 use crate::domain::{Platform, newest_first};
 use crate::ui::{Failure, Icon, empty, line, sub_line};
@@ -187,6 +187,5 @@ pub fn run(ctx: &Context, platform: Platform, limit: usize) -> Result<Outcome, F
         "versions": versions_json,
         "submissions": submissions_json,
     }));
-    let _: &Asc = &store;
     Ok(Outcome::Done)
 }
