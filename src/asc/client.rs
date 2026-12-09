@@ -14,6 +14,12 @@ use crate::domain::{AppleDetail, Error};
 
 pub const API: &str = "https://api.appstoreconnect.apple.com";
 
+/// Les items d'une soumission ne portent **aucune relation** sans `include`
+/// (mesuré le 10 décembre 2026 : `relationships: null`). Sans ce paramètre,
+/// le contrôle « déjà déposé ? » ne voit jamais rien — et redépose à chaque
+/// passage. Le défaut existait aussi dans les scripts Python.
+pub const ITEM_RELATIONS: (&str, &str) = ("include", "appStoreVersion,appAssetLibraryImage");
+
 /// Le plafond de pages suivies pour une même liste. Apple rend 200 éléments
 /// par page au plus : 50 pages, c'est 10 000 objets — bien au-delà d'une app
 /// réelle. La borne existe pour qu'un `links.next` qui boucle ne tourne pas à

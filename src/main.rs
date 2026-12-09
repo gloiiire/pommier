@@ -137,6 +137,14 @@ enum Action {
         #[arg(short = 'n', long, default_value_t = 8)]
         limit: usize,
     },
+    /// Read any API path, raw JSON — GET only, like `gh api`
+    Api {
+        /// e.g. apps/123/appStoreVersions (v1/ is added if missing)
+        path: String,
+        /// A query parameter, key=value (repeatable), like `gh api -f`
+        #[arg(short = 'f', long = "field", value_name = "KEY=VALUE")]
+        query: Vec<String>,
+    },
     /// Show or set the API key, the issuer id and the app
     Config {
         #[command(subcommand)]
@@ -382,6 +390,7 @@ fn run(cli: Cli) -> Result<Outcome, Failure> {
         Some(Action::Accessibility { url, supports }) => {
             commands::accessibility::run(&ctx, commands::accessibility::AccessibilityRequest { url, supports })
         }
+        Some(Action::Api { path, query }) => commands::api::run(&ctx, &path, &query),
         Some(Action::Review { platform, limit }) => commands::review::run(&ctx, platform.into(), limit),
         Some(Action::Config { action }) => {
             match action.unwrap_or(ConfigAction::Show) {
@@ -447,6 +456,9 @@ fn help() {
     println!("{}", cmd("assets status", "Images, states, and where a placement would go"));
     println!("{}", cmd("assets push", "Upload, place on named locales, --submit for review"));
     println!();
+    println!("  {}", title("RAW"));
+    println!("{}", cmd("api <path>", "GET any API path, raw JSON (-f key=value)"));
+    println!();
     println!("  {}", title("CONFIGURATION"));
     println!("{}", cmd("config", "Show each value and where it comes from"));
     println!("{}", cmd("config key <.p8>", "Import an API key, verified first"));
@@ -468,4 +480,18 @@ fn help() {
     println!("    ASC_KEY_ID · ASC_ISSUER_ID · ASC_PRIVATE_KEY (the .p8 content) · POMMIER_APP");
     println!();
     println!("  Run {} for command-specific help.", command("pommier <command> -h"));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Toute la grammaire, vérifiée d'un coup. `clap` ne contrôle ses
+    /// conflits (deux options `-q`…) qu'au lancement de la sous-commande
+    /// concernée : sans cette épreuve, `pommier api` paniquait chez
+    /// l'utilisateur, le 10 décembre 2026, et nulle part avant.
+    #[test]
+    fn the_whole_command_line_is_consistent() {
+        Cli::command().debug_assert();
+    }
 }

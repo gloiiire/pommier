@@ -58,14 +58,33 @@ pub fn status(ctx: &Context, platform: Platform) -> Result<Outcome, Failure> {
     if images.is_empty() {
         ctx.result(empty("No image in the Asset Library", "pommier assets push --header <file.png>"));
     }
+    // **Une ligne par nom de fichier**, pas par image : la bibliothèque
+    // d'ONT porte huit `01.png`, et trente-cinq lignes de `✓` ne se lisent
+    // pas. L'état montré est celui de l'image qu'un `push` réutiliserait ;
+    // les autres sont comptées à côté. `--json` garde la liste complète.
+    let mut by_name: std::collections::BTreeMap<&str, Vec<&crate::domain::showcase::Image>> = Default::default();
     for i in &images {
-        let icon = match i.state.family() {
-            ImageFamily::Submitted | ImageFamily::Ready => Icon::Success,
-            ImageFamily::InTransit => Icon::Action,
-            ImageFamily::Rejected => Icon::Failure,
-            ImageFamily::Unknown => Icon::Warning,
+        by_name.entry(i.file_name.as_str()).or_default().push(i);
+    }
+    for (name, same) in &by_name {
+        let best = same.iter().filter_map(|i| i.state.family().reuse_rank().map(|r| (r, *i))).min_by_key(|(r, _)| *r);
+        let (icon, status) = match best {
+            Some((_, i)) => match i.state.family() {
+                ImageFamily::Submitted | ImageFamily::Ready => (Icon::Success, i.state.0.clone()),
+                ImageFamily::InTransit => (Icon::Action, i.state.0.clone()),
+                _ => (Icon::Warning, i.state.0.clone()),
+            },
+            None => (Icon::Item, "Retired".to_owned()),
         };
-        ctx.result(line(icon, "Image", &i.file_name, &i.state.0, None));
+        let detail = (same.len() > 1).then(|| {
+            let mut counts: std::collections::BTreeMap<&str, usize> = Default::default();
+            for i in same.iter() {
+                *counts.entry(i.state.0.as_str()).or_default() += 1;
+            }
+            let parts: Vec<String> = counts.iter().map(|(state, n)| format!("{n} {state}")).collect();
+            format!("×{} · {}", same.len(), parts.join(", "))
+        });
+        ctx.result(line(icon, "Image", name, &status, detail.as_deref()));
     }
 
     // Où une image se poserait **maintenant** — la question qui manquait à

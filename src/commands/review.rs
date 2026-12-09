@@ -159,7 +159,13 @@ pub fn run(ctx: &Context, platform: Platform, limit: usize) -> Result<Outcome, F
         ctx.result(line(Icon::Item, "Submission", &state, &date, None));
         let id = string(&s, "/id").unwrap_or_default();
         let mut items_json = Vec::new();
-        for item in c.get_all(&format!("v1/reviewSubmissions/{id}/items"), &[("limit", "50")]).unwrap_or_default() {
+        for item in c
+            .get_all(
+                &format!("v1/reviewSubmissions/{id}/items"),
+                &[("limit", "50"), crate::asc::client::ITEM_RELATIONS],
+            )
+            .unwrap_or_default()
+        {
             let item_state = string(&item, "/attributes/state").unwrap_or_else(|| "?".into());
             let kinds: Vec<String> = item
                 .get("relationships")

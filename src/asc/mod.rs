@@ -249,7 +249,7 @@ impl AppStore for Asc {
         let items_path = format!("v1/reviewSubmissions/{submission}/items");
         let already: Vec<String> = self
             .client
-            .get_all(&items_path, &[("limit", "200")])?
+            .get_all(&items_path, &[("limit", "200"), client::ITEM_RELATIONS])?
             .iter()
             .filter_map(|i| string(i, "/relationships/appAssetLibraryImage/data/id"))
             .collect();

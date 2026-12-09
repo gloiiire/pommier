@@ -6,6 +6,7 @@
 //! prises ailleurs, et les **dit**.
 
 pub mod accessibility;
+pub mod api;
 pub mod assets;
 pub mod available;
 pub mod beta;

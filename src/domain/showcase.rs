@@ -77,7 +77,23 @@ pub enum ImageFamily {
     /// Déjà partie en revue, ou acceptée : **ne pas la redéposer**.
     Submitted,
     Rejected,
+    /// `ARCHIVED` — retirée du service par App Store Connect.
+    Retired,
     Unknown,
+}
+
+impl ImageFamily {
+    /// Laquelle garder quand plusieurs images portent le même nom : la plus
+    /// avancée d'abord. `None` : à ne jamais réutiliser.
+    pub fn reuse_rank(self) -> Option<u8> {
+        match self {
+            ImageFamily::Submitted => Some(0),
+            ImageFamily::Ready => Some(1),
+            ImageFamily::InTransit => Some(2),
+            ImageFamily::Unknown => Some(3),
+            ImageFamily::Rejected | ImageFamily::Retired => None,
+        }
+    }
 }
 
 impl ImageState {
@@ -89,7 +105,9 @@ impl ImageState {
             // parmi les « parties » a écrit « rien à joindre » à tort. Non
             // mesuré directement ; une image déjà jointe rend un 409, toléré.
             "PREPARE_FOR_SUBMISSION" | "READY_FOR_REVIEW" => ImageFamily::Ready,
-            "WAITING_FOR_REVIEW" | "IN_REVIEW" | "ACCEPTED" | "APPROVED" | "ARCHIVED" => ImageFamily::Submitted,
+            "WAITING_FOR_REVIEW" | "IN_REVIEW" | "ACCEPTED" | "APPROVED" => ImageFamily::Submitted,
+            // Retirée du service : ni à réutiliser, ni à redéposer.
+            "ARCHIVED" => ImageFamily::Retired,
             "REJECTED" | "FAILED" => ImageFamily::Rejected,
             _ => ImageFamily::Unknown,
         }
@@ -140,14 +158,20 @@ pub enum Decision {
 ///
 /// **L'idempotence est à ce prix** : une image reposée à chaque livraison
 /// s'empilerait en double, et Apple servirait l'une des deux sans dire
-/// laquelle. Une image *refusée* est la seule exception — la garder
-/// bloquerait toute correction.
+/// laquelle.
+///
+/// **Et un nom ne désigne pas une seule image.** La bibliothèque réelle
+/// d'ONT porte huit `01.png` (mesuré le 10 décembre 2026) : des lots
+/// successifs, certains `ARCHIVED`. Prendre « le premier homonyme » aurait
+/// pu réutiliser une image retirée du service. On garde donc la plus
+/// avancée, et jamais une image refusée ou archivée.
 pub fn decide(present: &[Image], file_name: &str) -> Decision {
     present
         .iter()
         .filter(|i| i.file_name == file_name)
-        .find(|i| i.state.family() != ImageFamily::Rejected)
-        .map(|i| Decision::Reuse(i.id.clone()))
+        .filter_map(|i| i.state.family().reuse_rank().map(|rank| (rank, i)))
+        .min_by_key(|(rank, _)| *rank)
+        .map(|(_, i)| Decision::Reuse(i.id.clone()))
         .unwrap_or(Decision::Upload)
 }
 
@@ -181,6 +205,19 @@ mod tests {
         // … mais une copie valide sous le même nom l'emporte.
         let p = [image("1", "en-tete.png", "REJECTED"), image("2", "en-tete.png", "APPROVED")];
         assert_eq!(decide(&p, "en-tete.png"), Decision::Reuse(ImageId("2".into())));
+    }
+
+    /// La bibliothèque réelle d'ONT : huit homonymes, dont des archivés.
+    #[test]
+    fn among_homonyms_the_most_advanced_is_reused_never_an_archived_one() {
+        let p = [
+            image("old", "01.png", "ARCHIVED"),
+            image("new", "01.png", "PREPARE_FOR_SUBMISSION"),
+            image("live", "01.png", "APPROVED"),
+        ];
+        assert_eq!(decide(&p, "01.png"), Decision::Reuse(ImageId("live".into())));
+        let only_archived = [image("old", "01.png", "ARCHIVED")];
+        assert_eq!(decide(&only_archived, "01.png"), Decision::Upload);
     }
 
     #[test]

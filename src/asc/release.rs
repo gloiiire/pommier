@@ -289,7 +289,10 @@ impl Releases for Asc {
             }
         };
 
-        let items = self.client.get_all(&format!("v1/reviewSubmissions/{submission}/items"), &[("limit", "200")])?;
+        let items = self.client.get_all(
+            &format!("v1/reviewSubmissions/{submission}/items"),
+            &[("limit", "200"), super::client::ITEM_RELATIONS],
+        )?;
         let already = items
             .iter()
             .any(|i| string(i, "/relationships/appStoreVersion/data/id").as_deref() == Some(version.0.as_str()));
