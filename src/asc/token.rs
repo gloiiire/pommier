@@ -78,7 +78,21 @@ pub fn forge(c: &Credentials) -> Result<Token, Error> {
 
 /// Un PEM collé dans une variable d'environnement perd parfois ses retours à
 /// la ligne — ils deviennent la séquence littérale `\n`. On les rend.
+///
+/// Et un secret de CI porte parfois la clé **encodée en base64** (fixture
+/// Pinkha `LaCleDAPI`) : sans `BEGIN`, on tente de la décoder.
 pub fn normalize_pem(raw: &str) -> String {
+    use base64::Engine;
+    let raw = raw.trim();
+    if !raw.contains("BEGIN") {
+        let compact: String = raw.split_whitespace().collect();
+        if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(compact)
+            && let Ok(text) = String::from_utf8(bytes)
+            && text.contains("BEGIN")
+        {
+            return text;
+        }
+    }
     if !raw.contains('\n') && raw.contains("\\n") { raw.replace("\\n", "\n") } else { raw.to_owned() }
 }
 
@@ -120,6 +134,15 @@ pub mod tests {
         let shown = format!("{:?}", creds());
         assert!(!shown.contains("BEGIN"));
         assert!(shown.contains("<redacted>"));
+    }
+
+    #[test]
+    fn a_base64_key_is_decoded() {
+        use base64::Engine;
+        let encoded = base64::engine::general_purpose::STANDARD.encode(TEST_KEY);
+        let mut c = creds();
+        c.private_key = normalize_pem(&encoded);
+        assert!(forge(&c).is_ok());
     }
 
     #[test]

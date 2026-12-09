@@ -103,6 +103,65 @@ pub fn translate(e: &Error) -> Failure {
             .reason(format!("{} — pommier will not pick one for you", numbers.join(", ")))
             .hint("remove or submit the extra one in App Store Connect")
             .code("ambiguous-versions"),
+
+        Error::BuildNotFound { number, platform, waited_minutes } => {
+            Failure::new(format!("Build {number} is not at Apple for {}", platform.label()))
+                .reason(if *waited_minutes == 0 {
+                    "it was named by hand and does not exist — no point waiting".to_owned()
+                } else {
+                    format!("still not processed after {waited_minutes} minutes")
+                })
+                .hint("check the number in the upload job; an upload rejected at processing never appears — see App Store Connect's email")
+                .code("build-not-found")
+        }
+
+        Error::BuildFailed { number, state } => Failure::new(format!("Apple rejected build {number}"))
+            .reason(format!("processing state {state}"))
+            .hint("read the email App Store Connect sent about this build")
+            .code("build-failed"),
+
+        Error::BetaGroupMissing { wanted, present } => Failure::new(format!("No beta group named \"{wanted}\""))
+            .reason(if present.is_empty() { "the app has no beta group".into() } else { format!("groups: {}", present.join(", ")) })
+            .hint("create the group in App Store Connect — that is where you decide whether it is public")
+            .code("beta-group-missing"),
+
+        Error::AmbiguousBetaGroups(ids) => Failure::new("Several beta groups share that name")
+            .reason(format!("{} — which one gets the build cannot be guessed", ids.join(", ")))
+            .hint("rename them per platform, e.g. \"Beta macOS\"")
+            .code("ambiguous-beta-groups"),
+
+        Error::VersionTaken { number, state } => Failure::new(format!("Version {number} is already {state}"))
+            .reason("Apple accepts no new build under an approved number")
+            .hint("raise the version number, then build again")
+            .code("version-taken"),
+
+        Error::NoScreenshots(platform) => Failure::new(format!("The {} listing has no screenshots", platform.label()))
+            .reason("Apple would refuse the review — after the build, the signing and the upload")
+            .hint(format!("pommier listing push --file <store.json> --platform {} --screenshots", platform.label().to_lowercase()))
+            .code("no-screenshots"),
+
+        Error::InvalidStoreFile(why) => Failure::new("The store file is not valid")
+            .reason(why.clone())
+            .hint("see the format in pommier listing push -h")
+            .code("invalid-store-file"),
+
+        Error::TextTooLong(lines) => Failure::new("Some texts are longer than Apple allows")
+            .reason(lines.join("\n"))
+            .hint("Apple would refuse them with a 409 that names neither the field nor the limit")
+            .code("text-too-long"),
+
+        Error::MissingEnv(name) => Failure::new(format!("${name} is not set"))
+            .reason("the store file reads this value from the environment")
+            .hint(format!("export {name}=… (a secret in CI)"))
+            .code("missing-env"),
+
+        Error::WhatsNewMissing { locale, version } => {
+            Failure::new(format!("No \"what's new\" text for {locale}, version {version}"))
+                .reason("Apple refuses an update whose what's new is empty")
+                .hint(format!("add whats_new.\"{version}\" (or whats_new.default) under locales.{locale}"))
+                .code("whats-new-missing")
+        }
+
     }
 }
 

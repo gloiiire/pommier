@@ -5,10 +5,16 @@
 //! règle métier (c'est `domain/`). Une commande enchaîne des décisions déjà
 //! prises ailleurs, et les **dit**.
 
+pub mod accessibility;
 pub mod assets;
 pub mod available;
+pub mod beta;
+pub mod build;
 pub mod check;
+pub mod listing;
 pub mod login;
+pub mod review;
+pub mod submit;
 pub mod versions;
 
 use serde_json::{Value, json};

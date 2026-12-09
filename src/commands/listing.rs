@@ -1,0 +1,188 @@
+//! `pommier listing push` — la fiche App Store depuis un fichier du dépôt.
+//! Port de `fiche.py`.
+//!
+//! | | |
+//! |---|---|
+//! | description, mots-clés, adresses, texte promotionnel, nouveautés | ✓ par langue nommée |
+//! | sous-titre, politique de confidentialité | ✓ sur la fiche d'app modifiable |
+//! | droits sur le contenu | ✓ |
+//! | captures | ✓ `--screenshots`, jeux remplacés et non empilés |
+//! | étiquettes de confidentialité, statut de commerçant (DSA) | ✗ l'API ne les expose pas |
+//!
+//! **Une fiche qui n'a nulle part où se poser n'est pas une erreur, c'est un
+//! état.** Juste après une mise en vente, le numéro du projet est déjà pris :
+//! le texte et les captures de version sont sautés, le reste (fiche d'app,
+//! droits) continue. Le 8 décembre 2026, la création d'une version existante
+//! a tué le job et emporté la vitrine, qui n'en dépendait pas.
+
+use std::path::{Path, PathBuf};
+
+use serde_json::json;
+
+use super::submit::load_store_file;
+use super::{Context, Outcome};
+use crate::domain::listing::{StoreFile, VersionTexts};
+use crate::domain::port::{AppStore, Listing, Releases};
+use crate::domain::release::{VersionPlan, is_first_version, plan_version};
+use crate::domain::{Locale, Platform, VersionId};
+use crate::ui::{Failure, Icon, line, sub_line};
+
+pub struct ListingRequest {
+    pub file: PathBuf,
+    pub version: String,
+    pub platform: Platform,
+    pub screenshots: bool,
+    /// La langue qui reçoit les captures [défaut : la langue principale].
+    pub screenshots_locale: Option<String>,
+}
+
+/// Un jeu de captures prêt à partir : type d'affichage et fichiers lus.
+struct ScreenshotSet {
+    display_type: String,
+    files: Vec<(String, Vec<u8>)>,
+}
+
+/// Les captures de la plateforme, **lues avant toute requête** — un dossier
+/// manquant se dit ici, pas après avoir écrit la moitié de la fiche.
+fn read_screenshots(file: &StoreFile, base: &Path, platform: Platform) -> Result<Vec<ScreenshotSet>, Failure> {
+    let Some(types) = file.screenshots.get(platform.apple_code()) else {
+        return Err(Failure::new(format!("The store file has no screenshots for {}", platform.apple_code()))
+            .hint(format!("add \"screenshots\": {{ \"{}\": {{ \"<DISPLAY_TYPE>\": \"<dir>\" }} }}", platform.apple_code()))
+            .code("invalid-store-file"));
+    };
+    let mut sets = Vec::new();
+    for (display_type, dir) in types {
+        let dir = base.join(dir);
+        let mut pngs: Vec<PathBuf> = std::fs::read_dir(&dir)
+            .map_err(|e| Failure::new(format!("Cannot read {}", dir.display())).reason(e.to_string()).code("usage"))?
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("png")))
+            .collect();
+        // Triés par nom : l'ordre des captures sur la fiche est celui-là.
+        pngs.sort();
+        if pngs.is_empty() {
+            return Err(Failure::new(format!("No PNG in {}", dir.display())).code("usage"));
+        }
+        let mut files = Vec::new();
+        for p in pngs {
+            let bytes = std::fs::read(&p)
+                .map_err(|e| Failure::new(format!("Cannot read {}", p.display())).reason(e.to_string()))?;
+            let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("screenshot.png").to_owned();
+            files.push((name, bytes));
+        }
+        sets.push(ScreenshotSet { display_type: display_type.clone(), files });
+    }
+    Ok(sets)
+}
+
+pub fn run(ctx: &Context, req: ListingRequest) -> Result<Outcome, Failure> {
+    let file = load_store_file(&req.file)?;
+    let base = req.file.parent().map(Path::to_path_buf).unwrap_or_default();
+    let shots = if req.screenshots { read_screenshots(&file, &base, req.platform)? } else { Vec::new() };
+    let store = ctx.store()?;
+    run_with(ctx, &store, &file, &req, shots)
+}
+
+fn run_with(
+    ctx: &Context,
+    store: &(impl AppStore + Releases + Listing),
+    file: &StoreFile,
+    req: &ListingRequest,
+    shots: Vec<ScreenshotSet>,
+) -> Result<Outcome, Failure> {
+    let app = store.app(&ctx.bundle_id()?)?;
+    let versions = store.versions(&app)?;
+    let locales: Vec<(Locale, &crate::domain::listing::LocaleText)> =
+        file.locales.iter().map(|(code, t)| Ok((code.parse()?, t))).collect::<Result<_, crate::domain::Error>>()?;
+
+    // ── La version
+    let version: Option<VersionId> = match plan_version(&versions, req.platform, &req.version)? {
+        VersionPlan::Reuse(id) => {
+            ctx.say(line(Icon::Success, "Version", &req.version, "Reused", Some(req.platform.label())));
+            Some(id)
+        }
+        VersionPlan::Rename { id, from } => {
+            store.rename_version(&id, &req.version)?;
+            ctx.say(line(Icon::Success, "Version", &req.version, "Renamed", Some(&format!("was {from}"))));
+            Some(id)
+        }
+        VersionPlan::Create => {
+            let id = store.create_version(&app, req.platform, &req.version)?;
+            ctx.say(line(Icon::Success, "Version", &req.version, "Created", Some(req.platform.label())));
+            Some(id)
+        }
+        VersionPlan::Taken { state } => {
+            ctx.result(line(Icon::Warning, "Version", &req.version, &state, Some("not editable — version texts skipped")));
+            ctx.say(sub_line("next", "raise the version number to open the next one"));
+            None
+        }
+    };
+
+    // ── Les textes de la version, langue par langue
+    let mut written = Vec::new();
+    if let Some(v) = &version {
+        let first = is_first_version(&versions, req.platform, v);
+        for (locale, text) in &locales {
+            let whats_new = if first { None } else { text.whats_new_for(&req.version).map(str::to_owned) };
+            store.write_version_texts(v, locale, &VersionTexts::from_locale(text, whats_new))?;
+            ctx.say(line(Icon::Success, "Texts", locale.code(), "Set", Some(&req.version)));
+            written.push(locale.code().to_owned());
+        }
+    }
+
+    // ── La fiche d'app : sous-titre et confidentialité
+    let mut app_info = Vec::new();
+    for (locale, text) in &locales {
+        if text.subtitle.is_none() && text.privacy_policy_url.is_none() {
+            continue;
+        }
+        if store.write_app_info(&app, locale, text.subtitle.as_deref(), text.privacy_policy_url.as_deref())? {
+            ctx.say(line(Icon::Success, "App info", locale.code(), "Set", Some("subtitle, privacy policy")));
+            app_info.push(locale.code().to_owned());
+        } else {
+            ctx.say(line(Icon::Warning, "App info", locale.code(), "Skipped", Some("no editable app info")));
+            break;
+        }
+    }
+
+    if let Some(rights) = &file.content_rights {
+        store.set_content_rights(&app, rights)?;
+        ctx.say(line(Icon::Success, "Rights", rights, "Declared", None));
+    }
+
+    // ── Les captures, sur une langue **nommée**
+    let mut uploaded = 0;
+    if !shots.is_empty() {
+        match &version {
+            None => ctx.say(line(Icon::Warning, "Shots", "—", "Skipped", Some("no editable version"))),
+            Some(v) => {
+                let wanted: Locale = match &req.screenshots_locale {
+                    Some(code) => code.parse()?,
+                    None => app.primary_locale.clone().ok_or_else(|| {
+                        Failure::new("No locale for the screenshots").hint("pass --screenshots-locale fr-FR").code("usage")
+                    })?,
+                };
+                let localization = store.localizations(v)?.by_code(&wanted)?.id.clone();
+                for set in &shots {
+                    let n = store.replace_screenshots(&localization, &set.display_type, &set.files)?;
+                    ctx.say(line(Icon::Success, "Shots", &set.display_type, "Replaced", Some(&format!("{n} on {wanted}"))));
+                    uploaded += n;
+                }
+            }
+        }
+    }
+
+    ctx.say(String::new());
+    ctx.say(" Still by hand — the API does not expose them:".into());
+    ctx.say(sub_line("privacy", "App Privacy labels (Trust & Safety → App Privacy)"));
+    ctx.say(sub_line("trader", "Trader status (Business → Trader Status)"));
+    ctx.emit(&json!({
+        "version": version.as_ref().map(|_| &req.version),
+        "texts": written,
+        "app_info": app_info,
+        "content_rights": file.content_rights,
+        "screenshots": uploaded,
+    }));
+    Ok(Outcome::Done)
+}

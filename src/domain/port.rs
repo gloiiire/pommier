@@ -52,3 +52,132 @@ pub trait AppStore {
     /// y en a une. Rend l'état de la soumission après envoi.
     fn submit(&self, app: &App, platform: Platform, images: &[ImageId]) -> Result<String, Error>;
 }
+
+// ── Les ports des livraisons, de la fiche et de l'accessibilité ──────────
+//
+// Un trait par domaine plutôt qu'un seul géant (*interface segregation*) :
+// `asc::Asc` les sert tous, et un faux de test n'écrit que celui qu'il
+// éprouve.
+
+use std::collections::BTreeMap;
+
+use super::listing::VersionTexts;
+use super::release::{BetaGroup, BetaGroupId, Build, BuildId};
+use super::{Locale, LocalizationId};
+
+/// Le contact et les notes que le relecteur d'Apple a sous les yeux.
+#[derive(Debug, Clone, Default)]
+pub struct ReviewContact {
+    pub first_name: String,
+    pub last_name: String,
+    pub email: String,
+    pub phone: String,
+    pub demo_account_required: bool,
+    /// `None` : ne pas toucher aux notes existantes.
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ReviewDetail {
+    pub id: String,
+    pub notes: String,
+}
+
+/// Une localisation de version, avec ses nouveautés actuelles.
+#[derive(Debug, Clone)]
+pub struct LocalizedVersion {
+    pub id: LocalizationId,
+    pub locale: Locale,
+    pub whats_new: String,
+}
+
+pub trait Releases {
+    /// Le build de ce numéro **sur cette plateforme** — l'achat universel
+    /// range les builds de l'iPhone et du Mac sous le même numéro daté.
+    fn build(&self, app: &App, number: &str, platform: Platform) -> Result<Option<Build>, Error>;
+    /// Le `CFBundleShortVersionString` que porte le binaire.
+    fn build_version_string(&self, build: &BuildId) -> Result<String, Error>;
+
+    fn beta_groups(&self, app: &App) -> Result<Vec<BetaGroup>, Error>;
+    /// Pose les notes de test sur chaque langue du build, ou crée `fallback`.
+    /// Rend le nombre de langues posées.
+    fn set_beta_notes(&self, build: &BuildId, fallback: &Locale, notes: &str) -> Result<usize, Error>;
+    /// 409 toléré : le build est déjà dans le groupe, ce qui est le but.
+    fn add_to_beta_group(&self, group: &BetaGroupId, build: &BuildId) -> Result<(), Error>;
+    fn beta_review_state(&self, build: &BuildId) -> Result<Option<String>, Error>;
+    /// `Ok(None)` : Apple juge la revue inutile (version déjà revue, ou un
+    /// build du même train déjà en revue) — le build part quand même.
+    fn request_beta_review(&self, build: &BuildId) -> Result<Option<String>, Error>;
+
+    fn create_version(&self, app: &App, platform: Platform, number: &str) -> Result<VersionId, Error>;
+    fn rename_version(&self, version: &VersionId, number: &str) -> Result<(), Error>;
+    fn review_detail(&self, version: &VersionId) -> Result<Option<ReviewDetail>, Error>;
+    fn save_review_detail(
+        &self,
+        version: &VersionId,
+        existing: Option<&str>,
+        contact: &ReviewContact,
+    ) -> Result<(), Error>;
+    /// Réessaie tant qu'Apple n'a pas propagé le build (fixture Pinkha
+    /// `LeRattachementAttendLaPropagation`).
+    fn attach_build(&self, version: &VersionId, build: &BuildId) -> Result<(), Error>;
+    fn localized_versions(&self, version: &VersionId) -> Result<Vec<LocalizedVersion>, Error>;
+    fn set_whats_new(&self, localization: &LocalizationId, text: &str) -> Result<(), Error>;
+    /// `None` : la question n'a pas pu être posée. **Ne rien trouver n'est
+    /// pas trouver zéro.**
+    fn screenshot_count(&self, version: &VersionId) -> Option<usize>;
+    /// Ouvre (ou reprend) la soumission de la plateforme, y dépose la
+    /// version, l'envoie. Rend l'état d'arrivée.
+    fn submit_version(&self, app: &App, platform: Platform, version: &VersionId) -> Result<String, Error>;
+}
+
+pub trait Listing {
+    /// Écrit les textes de la version dans cette langue — en créant la
+    /// localisation si la version ne l'a pas encore.
+    fn write_version_texts(
+        &self,
+        version: &VersionId,
+        locale: &Locale,
+        texts: &VersionTexts,
+    ) -> Result<LocalizationId, Error>;
+    /// Le sous-titre et la politique de confidentialité vivent sur
+    /// `appInfoLocalizations`, au niveau de l'app. `Ok(false)` : aucune
+    /// fiche d'app modifiable — rien n'est écrit.
+    fn write_app_info(
+        &self,
+        app: &App,
+        locale: &Locale,
+        subtitle: Option<&str>,
+        privacy_url: Option<&str>,
+    ) -> Result<bool, Error>;
+    fn set_content_rights(&self, app: &App, value: &str) -> Result<(), Error>;
+    /// Remplace le jeu de ce type par ces fichiers (nom, octets). Une
+    /// version hérite des captures de la précédente : créer à côté
+    /// empilerait un second jeu, et Apple servirait l'ancien.
+    fn replace_screenshots(
+        &self,
+        localization: &LocalizationId,
+        display_type: &str,
+        files: &[(String, Vec<u8>)],
+    ) -> Result<usize, Error>;
+}
+
+/// Une déclaration d'accessibilité, telle qu'Apple la rend.
+#[derive(Debug, Clone)]
+pub struct Declaration {
+    pub id: String,
+    pub device_family: String,
+    pub state: String,
+    /// **Les noms viennent du serveur**, jamais d'ici : ils ne sont
+    /// documentés nulle part (ni référence, ni spec OpenAPI 4.6.1).
+    pub flags: BTreeMap<String, bool>,
+}
+
+pub trait Accessibility {
+    fn accessibility_url(&self, app: &App) -> Result<Option<String>, Error>;
+    fn set_accessibility_url(&self, app: &App, url: &str) -> Result<(), Error>;
+    /// Le code HTTP de l'adresse, redirections suivies.
+    fn probe(&self, url: &str) -> Result<u16, Error>;
+    fn declarations(&self, app: &App) -> Result<Vec<Declaration>, Error>;
+    fn publish_declaration(&self, id: &str, flags: &BTreeMap<String, bool>) -> Result<(), Error>;
+}

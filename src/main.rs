@@ -74,6 +74,59 @@ enum Action {
         #[command(subcommand)]
         action: Option<AssetsAction>,
     },
+    /// Builds: wait until Apple has processed one
+    Build {
+        #[command(subcommand)]
+        action: BuildAction,
+    },
+    /// Deliver a build to a beta group and request beta review
+    Beta {
+        /// Build number (CFBundleVersion), e.g. 261209.1830
+        build: String,
+        /// Beta group name, exactly as in App Store Connect
+        #[arg(short, long, env = "POMMIER_BETA_GROUP")]
+        group: String,
+        /// What testers read — only the first paragraph is kept (a commit message works)
+        #[arg(long)]
+        notes: Option<String>,
+        /// Locale for the notes if the build has none yet [default: the app's primary locale]
+        #[arg(short, long)]
+        locale: Option<String>,
+        #[command(flatten)]
+        wait: WaitArgs,
+    },
+    /// Submit a build to App Store review (version, contact, what's new, submission)
+    Submit {
+        /// Build number (CFBundleVersion)
+        build: String,
+        /// The store file (JSON) with the review contact and what's new
+        #[arg(short, long, value_name = "FILE")]
+        file: PathBuf,
+        #[command(flatten)]
+        wait: WaitArgs,
+    },
+    /// App Store product page: texts, app info, content rights, screenshots
+    Listing {
+        #[command(subcommand)]
+        action: ListingAction,
+    },
+    /// Accessibility label and URL — only flags Apple names, never guessed
+    Accessibility {
+        /// Public accessibility page; set only if it answers 200
+        #[arg(long)]
+        url: Option<String>,
+        /// A feature the app fully supports, e.g. dark-interface (repeatable)
+        #[arg(long = "supports", value_name = "FEATURE")]
+        supports: Vec<String>,
+    },
+    /// Beta and App Store review status: builds, versions, submissions (read-only)
+    Review {
+        #[arg(short, long, value_enum, default_value = "ios")]
+        platform: PlatformArg,
+        /// How many builds to show
+        #[arg(short = 'n', long, default_value_t = 8)]
+        limit: usize,
+    },
     /// Show or set the API key, the issuer id and the app
     Config {
         #[command(subcommand)]
@@ -81,6 +134,56 @@ enum Action {
     },
     /// Print a shell completion script — `pommier completions zsh`
     Completions { shell: clap_complete::Shell },
+}
+
+/// Les options communes aux commandes qui attendent un build.
+#[derive(clap::Args)]
+struct WaitArgs {
+    #[arg(short, long, value_enum, default_value = "ios")]
+    platform: PlatformArg,
+    /// Give up after this many minutes
+    #[arg(long, value_name = "MINUTES", default_value_t = 90)]
+    timeout: u64,
+    /// The build is known to be at Apple: check once, do not wait
+    #[arg(long)]
+    no_wait: bool,
+}
+
+impl WaitArgs {
+    fn wait(&self) -> commands::build::Wait {
+        commands::build::Wait { minutes: self.timeout, named: self.no_wait }
+    }
+}
+
+#[derive(Subcommand)]
+enum BuildAction {
+    /// Wait until the build is VALID (exit 1 if Apple rejects it or time runs out)
+    Wait {
+        build: String,
+        #[command(flatten)]
+        wait: WaitArgs,
+    },
+}
+
+#[derive(Subcommand)]
+enum ListingAction {
+    /// Write the product page from a store file
+    Push {
+        /// The store file (JSON)
+        #[arg(short, long, value_name = "FILE")]
+        file: PathBuf,
+        /// The public version number the page describes, e.g. 1.0.11
+        #[arg(long, value_name = "NUMBER")]
+        version: String,
+        #[arg(short, long, value_enum, default_value = "ios")]
+        platform: PlatformArg,
+        /// Also replace the screenshots listed in the store file
+        #[arg(long)]
+        screenshots: bool,
+        /// Locale that receives the screenshots [default: the app's primary locale]
+        #[arg(long, value_name = "CODE")]
+        screenshots_locale: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -228,6 +331,27 @@ fn run(cli: Cli) -> Result<Outcome, Failure> {
                 }
             }
         }
+        Some(Action::Build { action: BuildAction::Wait { build, wait } }) => {
+            commands::build::run(&ctx, &build, wait.platform.into(), wait.wait())
+        }
+        Some(Action::Beta { build, group, notes, locale, wait }) => commands::beta::run(
+            &ctx,
+            commands::beta::BetaRequest { number: build, group, notes, locale, platform: wait.platform.into(), wait: wait.wait() },
+        ),
+        Some(Action::Submit { build, file, wait }) => commands::submit::run(
+            &ctx,
+            commands::submit::SubmitRequest { number: build, file, platform: wait.platform.into(), wait: wait.wait() },
+        ),
+        Some(Action::Listing { action: ListingAction::Push { file, version, platform, screenshots, screenshots_locale } }) => {
+            commands::listing::run(
+                &ctx,
+                commands::listing::ListingRequest { file, version, platform: platform.into(), screenshots, screenshots_locale },
+            )
+        }
+        Some(Action::Accessibility { url, supports }) => {
+            commands::accessibility::run(&ctx, commands::accessibility::AccessibilityRequest { url, supports })
+        }
+        Some(Action::Review { platform, limit }) => commands::review::run(&ctx, platform.into(), limit),
         Some(Action::Config { action }) => {
             match action.unwrap_or(ConfigAction::Show) {
                 ConfigAction::Show => config::show(&ctx.config)?,
@@ -277,6 +401,16 @@ fn help() {
     println!("  {}", title("VERSIONS"));
     println!("{}", cmd("versions, ls", "Newest first, with the locales of live versions"));
     println!("{}", cmd("available <number>", "Is this number still free? (exit 3 if taken)"));
+    println!();
+    println!("  {}", title("DELIVERY"));
+    println!("{}", cmd("build wait <n>", "Wait until Apple has processed a build"));
+    println!("{}", cmd("beta <n>", "Attach to a beta group, request beta review"));
+    println!("{}", cmd("submit <n>", "Version, contact, what's new, App Store review"));
+    println!("{}", cmd("review", "Beta and App Store review status (read-only)"));
+    println!();
+    println!("  {}", title("PRODUCT PAGE"));
+    println!("{}", cmd("listing push", "Texts, app info, rights, screenshots — from a file"));
+    println!("{}", cmd("accessibility", "Accessibility label and URL"));
     println!();
     println!("  {}", title("ASSET LIBRARY"));
     println!("{}", cmd("assets status", "Images, states, and where a placement would go"));

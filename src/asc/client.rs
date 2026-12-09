@@ -132,6 +132,24 @@ impl Client {
         self.send("PATCH", path, &[], Some(body))
     }
 
+    /// 404 toléré : l'objet qu'on voulait absent l'est déjà.
+    pub fn delete(&self, path: &str) -> Result<(), Error> {
+        match self.send("DELETE", path, &[], None) {
+            Err(Error::Apple { status: 404, .. }) => Ok(()),
+            other => other.map(drop),
+        }
+    }
+
+    /// Le code HTTP d'une adresse publique, redirections suivies — sans
+    /// jeton : ce n'est pas Apple qu'on interroge.
+    pub fn probe(&self, url: &str) -> Result<u16, Error> {
+        match self.agent.head(url).timeout(Duration::from_secs(10)).call() {
+            Ok(r) => Ok(r.status()),
+            Err(ureq::Error::Status(status, _)) => Ok(status),
+            Err(ureq::Error::Transport(t)) => Err(Error::Transport { path: url.to_owned(), cause: t.to_string() }),
+        }
+    }
+
     /// Pousser un morceau d'octets à une adresse de téléversement d'Apple.
     ///
     /// **Sans le jeton.** Ces adresses sont signées et temporaires ; y joindre

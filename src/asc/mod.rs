@@ -10,6 +10,8 @@
 //! ```
 
 pub mod client;
+pub mod listing;
+pub mod release;
 pub mod token;
 
 use serde_json::{Value, json};
@@ -27,12 +29,12 @@ pub struct Asc {
 
 // ── Lire le JSON d'Apple ─────────────────────────────────────────────────
 
-fn string(v: &Value, pointer: &str) -> Option<String> {
+pub(crate) fn string(v: &Value, pointer: &str) -> Option<String> {
     v.pointer(pointer).and_then(Value::as_str).map(str::to_owned)
 }
 
 /// Un champ obligatoire : son absence est une réponse illisible, nommée.
-fn require(v: &Value, pointer: &str, path: &str) -> Result<String, Error> {
+pub(crate) fn require(v: &Value, pointer: &str, path: &str) -> Result<String, Error> {
     string(v, pointer)
         .ok_or_else(|| Error::UnreadableResponse { path: path.to_owned(), cause: format!("missing `{pointer}`") })
 }
