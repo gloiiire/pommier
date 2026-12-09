@@ -1,0 +1,190 @@
+# pommier
+
+App Store Connect from any terminal — your Mac or a CI runner. One static
+binary, no Python, no runtime.
+
+```
+pommier versions              the app's versions, newest first, with the locales of live ones
+pommier available 1.0.11      is this version number still free? (exit 3 if taken)
+pommier assets status         the Asset Library: images, states, where a placement would go
+pommier assets push …         upload showcase images, place them on NAMED locales, submit
+pommier config                the API key, the issuer, the app — and where each comes from
+```
+
+## Why it exists
+
+It replaces a set of Python scripts that had grown into a library without a
+name, a version or a boundary. Two defects in them shaped this tool:
+
+**A client that failed in two incompatible ways.** `get()` raised
+`requests.HTTPError` (an `Exception`); `post()` and `patch()` raised
+`SystemExit` (a `BaseException`, *not* an `Exception`). Nothing in their
+signatures said so. On 8 December 2026 a 409 went straight through an
+`except Exception` and failed a job whose script promised never to fail.
+In pommier every operation returns `Result<T, Error>`: one failure channel,
+written in the type. Forgetting to handle it does not compile.
+
+**A rank where a name was promised.** The placement code was documented as
+"the French localization of the version in preparation" and took
+`locs[0]` — the first one Apple happened to return — and `versions[0]`,
+unsorted. Apple guarantees neither order. Found independently by two
+sessions (Pinkha's and ONT MANAGER). A type alone does not close it —
+`get("fr-FR").unwrap_or(first)` would bring the silent fallback back. What
+closes it is an explicit decision:
+
+- localizations expose **no position**: you look one up by code, and a
+  missing code is an error that lists the ones present — never another
+  language instead;
+- the editable version must be **exactly one**: zero or two is an error;
+- every placement line **prints** the version and the locale it used;
+- every foreseeable refusal (missing locale, no editable version, bad file)
+  happens **before the first write**.
+
+> On désigne par nom, jamais par rang ; un nom absent est une erreur,
+> jamais un repli.
+
+## Install
+
+```sh
+brew install gloiiire/pommier/pommier      # macOS, built from source
+```
+
+In GitHub Actions, a pinned, checksum-verified release binary
+(Linux x86_64/ARM64 static musl, or macOS ARM64):
+
+```yaml
+- uses: gloiiire/pommier@v1.0.0
+  with:
+    version: 1.0.0
+- run: pommier available "$VERSION" --json
+  env:
+    ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+    ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+    ASC_PRIVATE_KEY: ${{ secrets.ASC_PRIVATE_KEY }}
+    POMMIER_APP: com.example.App
+```
+
+## Credentials
+
+An App Store Connect API key (App Manager or Admin role), from
+*Users and Access → Integrations → App Store Connect API*.
+
+```sh
+pommier config key ~/Downloads/AuthKey_ABC123DEFG.p8   # verified, copied 0600
+pommier config issuer 69a6de7f-…                        # the issuer id (a UUID)
+pommier config app com.example.App
+pommier config check                                    # signs a token, asks Apple
+```
+
+The environment always wins over the config file, and `pommier config` says
+which one each value comes from:
+
+| variable | content |
+|---|---|
+| `ASC_KEY_ID` | the key id (10 characters) |
+| `ASC_ISSUER_ID` | the issuer id |
+| `ASC_PRIVATE_KEY` | the **content** of the `.p8` (CI secrets) |
+| `ASC_PRIVATE_KEY_PATH` | or a path to it |
+| `POMMIER_APP` | the bundle id (`--app` overrides it) |
+
+The config lives in `~/.config/pommier/` (`$XDG_CONFIG_HOME` respected),
+directory `0700`, files `0600`. The key is never printed, not even by
+`{:?}`.
+
+## The Asset Library
+
+Since October 2026 a product page carries images beyond its screenshots.
+They live at **two levels**, and both are needed:
+
+```
+App ──► Asset Library ──► Image             uploaded once, for the app
+                            │
+                            ▼ placement
+Version ──► Localization (fr-FR)            set per VERSION and per LANGUAGE
+```
+
+An image in the library is not an image on the page. Without a placement on
+a named localization, Apple keeps it — approved — and shows it nowhere.
+
+```sh
+pommier assets push \
+  --header en-tete-3840x1646.png \
+  --search recherche-3840x2560.png \
+  --extra  universelle-5244x2950.png \
+  --locale fr-FR --submit
+```
+
+- `--header` → `PRODUCT_PAGE_HEADER_ASSET`, `--search` →
+  `APP_STORE_SEARCH_RESULTS_ASSET`. Apple's enum has ten values; the others
+  are advertising. Nothing designates an image "good everywhere", so
+  `--extra` uploads to the library **without** a placement. A log with two
+  placements for three images is correct, not truncated.
+- No `--locale`: the app's **primary locale**, by name, printed.
+  `--all-locales` places on every localization of the editable version.
+- An image already in the library (same file name) is reused, even
+  `APPROVED` — Apple accepts a placement on it.
+- `--upload-only` needs no editable version. `--dry-run` writes nothing.
+- A refused placement does not stop the others; the run fails at the end
+  with Apple's answer **in full** under each `✗`.
+
+What is known about this API was learned from Apple's error responses, not
+its documentation (`category` and `assetLibrary` rather than `assetCategory`
+and `appAssetLibrary`; no checksum, unlike screenshots; no API token on the
+signed upload URLs). It is recorded in `src/domain/showcase.rs` and
+`src/asc/mod.rs`, next to the code it constrains.
+
+## For scripts and CI
+
+`--json` prints exactly one JSON object on stdout, stable from 1.0. On
+failure:
+
+```json
+{ "error": { "code": "locale-missing", "message": "…", "reason": "…", "hint": "…" } }
+```
+
+| exit | meaning |
+|---|---|
+| 0 | done |
+| 1 | failed — see `error.code` |
+| 2 | usage error |
+| 3 | `available`: the number is **taken** — an answer, not a failure |
+
+Error codes: `no-credentials`, `bad-credentials`, `unauthorized`,
+`forbidden`, `network`, `apple-refused`, `unreadable-response`,
+`app-not-found`, `no-app`, `invalid-locale`, `locale-missing`,
+`no-editable-version`, `ambiguous-versions`, `invalid-version`, `usage`,
+`bad-config`.
+
+pommier fails honestly. If a job must not fail because a showcase image did
+not go through, say so where it is read: `continue-on-error: true` on that
+step.
+
+## Scope
+
+[`asc`](https://github.com/rorkai/App-Store-Connect-CLI) (homebrew-core)
+already covers metadata, screenshots, TestFlight and submissions well.
+pommier does not redo it. It covers what `asc` does not: the **Asset
+Library** and its placements, and the guard on version numbers — with the
+typed domain above.
+
+## Architecture
+
+Ports and adapters. The domain is typed and does no I/O; the HTTP adapter is
+the only place that knows Apple's JSON.
+
+```
+main ──► commands ──► domain::port::AppStore ◄── asc::Asc ──► Client ──► Apple
+            │                 ▲
+            └──► ui           └── domain  (Locale, Localizations, Version, Placement…)
+```
+
+The orchestration of `assets push` is tested against a fake `AppStore` that
+records every write — including the guarantee that a missing locale writes
+nothing.
+
+The terminal output follows cocker's UX charter (`ui.rs`), with one
+deliberate departure: no dimmed grey on anything you must read.
+
+## License
+
+MIT — Gloire Bikouta.

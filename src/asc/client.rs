@@ -1,0 +1,238 @@
+//! Le client HTTP d'App Store Connect — du transport, rien d'autre.
+//!
+//! Ce module ne sait pas ce qu'est une version ni une image : il envoie du
+//! JSON, rend du JSON, et transforme chaque refus d'Apple en `Error::Apple`
+//! **complète**. Le sens est dans `asc/mod.rs`.
+
+use std::cell::RefCell;
+use std::time::{Duration, SystemTime};
+
+use serde_json::Value;
+
+use super::token::{self, Credentials, Token};
+use crate::domain::{AppleDetail, Error};
+
+pub const API: &str = "https://api.appstoreconnect.apple.com";
+
+/// Le plafond de pages suivies pour une même liste. Apple rend 200 éléments
+/// par page au plus : 50 pages, c'est 10 000 objets — bien au-delà d'une app
+/// réelle. La borne existe pour qu'un `links.next` qui boucle ne tourne pas à
+/// l'infini.
+const MAX_PAGES: usize = 50;
+
+pub struct Client {
+    agent: ureq::Agent,
+    credentials: Credentials,
+    /// Le jeton courant. **`RefCell`** parce que les méthodes prennent
+    /// `&self` (lire Apple ne « modifie » pas le client, vu de l'appelant)
+    /// mais doivent pouvoir reforger le jeton à l'échéance : c'est de la
+    /// mutabilité *intérieure*, vérifiée à l'exécution plutôt qu'à la
+    /// compilation. Un seul fil l'emploie : pas besoin de `Mutex`.
+    token: RefCell<Option<Token>>,
+    /// Écrire `token renewed` à chaque reforge — utile dans un journal de CI.
+    pub verbose: bool,
+}
+
+impl Client {
+    pub fn new(credentials: Credentials) -> Self {
+        let agent = ureq::AgentBuilder::new()
+            .timeout_connect(Duration::from_secs(15))
+            .timeout(Duration::from_secs(60))
+            .user_agent(concat!("pommier/", env!("CARGO_PKG_VERSION")))
+            .build();
+        Client { agent, credentials, token: RefCell::new(None), verbose: false }
+    }
+
+    /// Le jeton à joindre — reforgé si l'échéance approche.
+    ///
+    /// Appelé avant **chaque** requête : c'est la leçon de `asc.py` (run
+    /// 46656397690, 1er décembre 2026), où un jeton forgé une seule fois
+    /// tuait toute attente de plus de vingt minutes d'un `401` — qui
+    /// accusait des identifiants pourtant valides.
+    fn authorization(&self) -> Result<String, Error> {
+        let mut current = self.token.borrow_mut();
+        let stale = match current.as_ref() {
+            None => true,
+            Some(t) => SystemTime::now() + token::MARGIN >= t.expires,
+        };
+        if stale {
+            if current.is_some() && self.verbose {
+                eprintln!(" → token renewed");
+            }
+            *current = Some(token::forge(&self.credentials)?);
+        }
+        let value = current.as_ref().map(|t| t.value.as_str()).unwrap_or_default();
+        Ok(format!("Bearer {value}"))
+    }
+
+    /// `path` est relatif (`v1/apps`) ou absolu (un `links.next` d'Apple).
+    fn url(path: &str) -> String {
+        if path.starts_with("https://") { path.to_owned() } else { format!("{API}/{}", path.trim_start_matches('/')) }
+    }
+
+    fn send(&self, method: &str, path: &str, query: &[(&str, &str)], body: Option<&Value>) -> Result<Value, Error> {
+        let mut request = self.agent.request(method, &Self::url(path)).set("Authorization", &self.authorization()?);
+        for (key, value) in query {
+            request = request.query(key, value);
+        }
+        let response = match body {
+            Some(b) => request.send_json(b.clone()),
+            None => request.call(),
+        };
+        match response {
+            Ok(r) => read_json(r, path),
+            Err(ureq::Error::Status(status, r)) => {
+                let raw = r.into_string().unwrap_or_default();
+                Err(Error::Apple {
+                    status,
+                    method: method.to_owned(),
+                    path: strip_host(path),
+                    details: apple_details(&raw),
+                    raw,
+                })
+            }
+            Err(ureq::Error::Transport(t)) => Err(Error::Transport { path: strip_host(path), cause: t.to_string() }),
+        }
+    }
+
+    pub fn get(&self, path: &str, query: &[(&str, &str)]) -> Result<Value, Error> {
+        self.send("GET", path, query, None)
+    }
+
+    /// Tous les éléments de `data`, **pages suivies**.
+    ///
+    /// `bibliotheque.py` lisait une page de 200 et s'arrêtait : la 201ᵉ image
+    /// aurait été déclarée absente, puis reposée en double. Ici, on suit
+    /// `links.next` jusqu'au bout.
+    pub fn get_all(&self, path: &str, query: &[(&str, &str)]) -> Result<Vec<Value>, Error> {
+        let mut all = Vec::new();
+        let mut page = self.get(path, query)?;
+        for _ in 0..MAX_PAGES {
+            if let Some(Value::Array(data)) = page.get_mut("data").map(Value::take) {
+                all.extend(data);
+            }
+            let next = page.pointer("/links/next").and_then(Value::as_str).map(str::to_owned);
+            match next {
+                // La page suivante porte déjà ses paramètres dans son URL.
+                Some(url) => page = self.get(&url, &[])?,
+                None => return Ok(all),
+            }
+        }
+        Err(Error::UnreadableResponse {
+            path: path.to_owned(),
+            cause: format!("more than {MAX_PAGES} pages — Apple's `links.next` seems to loop"),
+        })
+    }
+
+    pub fn post(&self, path: &str, body: &Value) -> Result<Value, Error> {
+        self.send("POST", path, &[], Some(body))
+    }
+
+    pub fn patch(&self, path: &str, body: &Value) -> Result<Value, Error> {
+        self.send("PATCH", path, &[], Some(body))
+    }
+
+    /// Pousser un morceau d'octets à une adresse de téléversement d'Apple.
+    ///
+    /// **Sans le jeton.** Ces adresses sont signées et temporaires ; y joindre
+    /// `Authorization` fait refuser la requête. On n'envoie que les en-têtes
+    /// qu'Apple a rendus avec l'adresse.
+    pub fn upload(&self, method: &str, url: &str, headers: &[(String, String)], bytes: &[u8]) -> Result<(), Error> {
+        let mut request = self.agent.request(method, url).timeout(Duration::from_secs(180));
+        for (name, value) in headers {
+            request = request.set(name, value);
+        }
+        let path = "upload operation".to_owned();
+        match request.send_bytes(bytes) {
+            Ok(_) => Ok(()),
+            Err(ureq::Error::Status(status, r)) => {
+                let raw = r.into_string().unwrap_or_default();
+                Err(Error::Apple { status, method: method.to_owned(), path, details: Vec::new(), raw })
+            }
+            Err(ureq::Error::Transport(t)) => Err(Error::Transport { path, cause: t.to_string() }),
+        }
+    }
+}
+
+/// `https://api.appstoreconnect.apple.com/v1/x?cursor=…` → `v1/x` : un
+/// chemin lisible dans un message d'erreur, sans le curseur opaque.
+fn strip_host(path: &str) -> String {
+    let p = path.strip_prefix(API).unwrap_or(path).trim_start_matches('/');
+    p.split('?').next().unwrap_or(p).to_owned()
+}
+
+/// Une réponse 2xx → JSON. Une relation créée rend **204 sans corps** :
+/// c'est un succès, pas une réponse illisible.
+fn read_json(r: ureq::Response, path: &str) -> Result<Value, Error> {
+    let text =
+        r.into_string().map_err(|e| Error::UnreadableResponse { path: strip_host(path), cause: e.to_string() })?;
+    if text.trim().is_empty() {
+        return Ok(Value::Null);
+    }
+    serde_json::from_str(&text).map_err(|e| Error::UnreadableResponse { path: strip_host(path), cause: e.to_string() })
+}
+
+/// Le tableau `errors` d'Apple, **en entier** — `source.pointer` compris.
+///
+/// `bibliotheque.py` a tronqué ce message à 70 caractères, et la coupe
+/// tombait juste avant le nom du champ manquant. *Un message d'erreur qu'on
+/// coupe est une mesure qu'on jette.* Ici, rien n'est coupé.
+pub fn apple_details(raw: &str) -> Vec<AppleDetail> {
+    let Ok(v) = serde_json::from_str::<Value>(raw) else {
+        return Vec::new();
+    };
+    let text = |e: &Value, key: &str| e.get(key).and_then(Value::as_str).unwrap_or_default().to_owned();
+    v.get("errors")
+        .and_then(Value::as_array)
+        .map(|errors| {
+            errors
+                .iter()
+                .map(|e| AppleDetail {
+                    code: text(e, "code"),
+                    title: text(e, "title"),
+                    detail: text(e, "detail"),
+                    field: e
+                        .pointer("/source/pointer")
+                        .or_else(|| e.pointer("/source/parameter"))
+                        .and_then(Value::as_str)
+                        .map(str::to_owned),
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// La réponse du 8 décembre 2026, qui a nommé `category` mieux que la doc.
+    #[test]
+    fn apple_errors_keep_the_faulty_field() {
+        let raw = r#"{"errors":[
+          {"status":"409","code":"ENTITY_ERROR.ATTRIBUTE.UNKNOWN",
+           "title":"The provided entity includes an unknown attribute",
+           "detail":"'assetCategory' is not an attribute on the resource 'appAssetLibraryImages'",
+           "source":{"pointer":"/data/attributes/assetCategory"}},
+          {"status":"409","code":"ENTITY_ERROR.ATTRIBUTE.REQUIRED",
+           "title":"The provided entity is missing a required attribute",
+           "detail":"You must provide a value for the attribute 'category'",
+           "source":{"pointer":"/data/attributes/category"}}]}"#;
+        let d = apple_details(raw);
+        assert_eq!(d.len(), 2);
+        assert_eq!(d[1].field.as_deref(), Some("/data/attributes/category"));
+        assert!(d[0].detail.contains("assetCategory"));
+    }
+
+    #[test]
+    fn a_non_json_body_yields_no_details() {
+        assert!(apple_details("<html>502</html>").is_empty());
+    }
+
+    #[test]
+    fn urls_and_paths() {
+        assert_eq!(Client::url("v1/apps"), "https://api.appstoreconnect.apple.com/v1/apps");
+        assert_eq!(Client::url("https://x/y?cursor=a"), "https://x/y?cursor=a");
+        assert_eq!(strip_host("https://api.appstoreconnect.apple.com/v1/apps?cursor=Zz"), "v1/apps");
+    }
+}

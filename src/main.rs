@@ -1,0 +1,304 @@
+//! `pommier` — App Store Connect from any terminal: versions, the Asset
+//! Library showcase, and the guard on version numbers.
+//!
+//! ```text
+//!   main ──► commands ──► domain::port::AppStore ◄── asc::Asc ──► Apple
+//!                │              ▲
+//!                └──► ui        └── domain (typed, no I/O)
+//! ```
+//!
+//! L'interface suit la charte de cocker — voir `ui.rs`.
+
+mod asc;
+mod commands;
+mod config;
+mod domain;
+mod errors;
+mod ui;
+
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use clap::{CommandFactory, Parser, Subcommand};
+
+use commands::assets::PushRequest;
+use commands::{Context, Outcome, PlatformArg, failure_json};
+use config::Config;
+use ui::{Failure, Tone, command, paint};
+
+#[derive(Parser)]
+#[command(name = "pommier", version, about = "App Store Connect from any terminal")]
+struct Cli {
+    /// Bundle id of the app (overrides POMMIER_APP and the config file)
+    #[arg(long, value_name = "BUNDLE_ID", global = true)]
+    app: Option<String>,
+
+    /// Print one JSON object on stdout instead of human output (stable from 1.0)
+    #[arg(long, global = true)]
+    json: bool,
+
+    /// Print only results, no progress
+    #[arg(short, long, global = true)]
+    quiet: bool,
+
+    /// Also print token renewals
+    #[arg(short, long, global = true)]
+    verbose: bool,
+
+    #[command(subcommand)]
+    action: Option<Action>,
+}
+
+#[derive(Subcommand)]
+enum Action {
+    /// List the app's versions, newest first, with the locales of live ones
+    #[command(visible_alias = "ls")]
+    Versions {
+        #[arg(short, long, value_enum)]
+        platform: Option<PlatformArg>,
+        /// How many versions to show
+        #[arg(short = 'n', long, default_value_t = 10)]
+        limit: usize,
+    },
+    /// Is this version number still free? Exit 0 free, 3 taken, 1 unknown
+    Available {
+        /// The public version number, e.g. 1.0.11
+        number: String,
+        #[arg(short, long, value_enum, default_value = "ios")]
+        platform: PlatformArg,
+    },
+    /// The showcase images of the Asset Library, and where they are placed
+    Assets {
+        #[command(subcommand)]
+        action: Option<AssetsAction>,
+    },
+    /// Show or set the API key, the issuer id and the app
+    Config {
+        #[command(subcommand)]
+        action: Option<ConfigAction>,
+    },
+    /// Print a shell completion script — `pommier completions zsh`
+    Completions { shell: clap_complete::Shell },
+}
+
+#[derive(Subcommand)]
+enum AssetsAction {
+    /// List the library's images and the version a placement would target
+    #[command(visible_alias = "st")]
+    Status {
+        #[arg(short, long, value_enum, default_value = "ios")]
+        platform: PlatformArg,
+    },
+    /// Upload images, place them on named locales, optionally submit them
+    Push {
+        /// Product page header image (3840×1646)
+        #[arg(long, value_name = "FILE")]
+        header: Option<PathBuf>,
+        /// Search results image (3840×2560)
+        #[arg(long, value_name = "FILE")]
+        search: Option<PathBuf>,
+        /// Upload to the library without placing it (repeatable)
+        #[arg(long, value_name = "FILE")]
+        extra: Vec<PathBuf>,
+        /// Locale to place on (repeatable) [default: the app's primary locale]
+        #[arg(short, long, value_name = "CODE", conflicts_with = "all_locales")]
+        locale: Vec<String>,
+        /// Place on every localization of the editable version
+        #[arg(long)]
+        all_locales: bool,
+        #[arg(short, long, value_enum, default_value = "ios")]
+        platform: PlatformArg,
+        /// Upload only; set no placement (no editable version needed)
+        #[arg(long, conflicts_with_all = ["locale", "all_locales"])]
+        upload_only: bool,
+        /// Send new images to App Review afterwards
+        #[arg(long)]
+        submit: bool,
+        /// Show what would be done; change nothing
+        #[arg(long)]
+        dry_run: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum ConfigAction {
+    /// Show each value and where it comes from
+    Show,
+    /// Import an API key (.p8): verified, then copied with mode 0600
+    Key {
+        file: PathBuf,
+        /// Needed only if the file is not named AuthKey_<KEY_ID>.p8
+        #[arg(long, value_name = "KEY_ID")]
+        key_id: Option<String>,
+    },
+    /// Set the key id alone
+    KeyId { key_id: String },
+    /// Set the issuer id (a UUID, under Users and Access → Integrations)
+    Issuer { issuer_id: String },
+    /// Set the default app
+    App { bundle_id: String },
+    /// Sign a token and ask Apple whether it accepts it
+    Check,
+    /// Remove the config file (keeps the imported keys)
+    Reset,
+}
+
+fn main() -> ExitCode {
+    // `pommier versions | head -1` : `head` ferme le tuyau, l'écriture
+    // suivante reçoit EPIPE. Les outils Unix meurent alors en silence ;
+    // Rust ignore SIGPIPE par défaut, et `println!` panique. On rend à
+    // SIGPIPE son comportement Unix.
+    //
+    // SAFETY : appelé une seule fois, avant tout fil d'exécution ; SIG_DFL
+    // est une disposition valide pour SIGPIPE.
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+    }
+    // L'aide générale est la nôtre (`help`), groupée par intention ; celle
+    // des sous-commandes reste celle de clap.
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.is_empty() || matches!(args.as_slice(), [a] if a == "-h" || a == "--help" || a == "help") {
+        help();
+        return ExitCode::SUCCESS;
+    }
+
+    let cli = Cli::parse();
+    let json = cli.json;
+    match run(cli) {
+        Ok(outcome) => ExitCode::from(outcome.code()),
+        Err(failure) => {
+            if json {
+                println!("{}", serde_json::to_string_pretty(&failure_json(&failure)).unwrap_or_default());
+            } else {
+                failure.print();
+            }
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run(cli: Cli) -> Result<Outcome, Failure> {
+    let home = std::env::var_os("HOME").map(PathBuf::from).ok_or_else(|| Failure::new("HOME is not set"))?;
+    let mut ctx = Context {
+        app_flag: cli.app,
+        json: cli.json,
+        quiet: cli.quiet,
+        verbose: cli.verbose,
+        config: Config::load(Config::default_dir(&home))?,
+    };
+
+    match cli.action {
+        // `pommier` seul est intercepté par `main` (aide) ; ce bras ne sert
+        // qu'à `pommier --json` ou `pommier -q` sans commande.
+        None => {
+            help();
+            Ok(Outcome::Done)
+        }
+        Some(Action::Versions { platform, limit }) => commands::versions::run(&ctx, platform.map(Into::into), limit),
+        Some(Action::Available { number, platform }) => commands::available::run(&ctx, &number, platform.into()),
+        Some(Action::Assets { action }) => {
+            match action.unwrap_or(AssetsAction::Status { platform: PlatformArg::Ios }) {
+                AssetsAction::Status { platform } => commands::assets::status(&ctx, platform.into()),
+                AssetsAction::Push {
+                    header,
+                    search,
+                    extra,
+                    locale,
+                    all_locales,
+                    platform,
+                    upload_only,
+                    submit,
+                    dry_run,
+                } => {
+                    let request = PushRequest {
+                        header,
+                        search,
+                        extra,
+                        locales: locale,
+                        all_locales,
+                        platform: platform.into(),
+                        upload_only,
+                        submit,
+                        dry_run,
+                    };
+                    commands::assets::push(&ctx, request)
+                }
+            }
+        }
+        Some(Action::Config { action }) => {
+            match action.unwrap_or(ConfigAction::Show) {
+                ConfigAction::Show => config::show(&ctx.config)?,
+                ConfigAction::Key { file, key_id } => config::import_key(&mut ctx.config, &file, key_id)?,
+                ConfigAction::KeyId { key_id } => config::set_key_id(&mut ctx.config, key_id)?,
+                ConfigAction::Issuer { issuer_id } => config::set_issuer(&mut ctx.config, issuer_id)?,
+                ConfigAction::App { bundle_id } => config::set_app(&mut ctx.config, bundle_id)?,
+                ConfigAction::Check => return commands::check::run(&ctx),
+                ConfigAction::Reset => config::reset(&ctx.config)?,
+            }
+            Ok(Outcome::Done)
+        }
+        Some(Action::Completions { shell }) => {
+            clap_complete::generate(shell, &mut Cli::command(), "pommier", &mut std::io::stdout());
+            Ok(Outcome::Done)
+        }
+    }
+}
+
+/// L'aide générale, à la manière de `cocker --help` : une bannière, puis les
+/// commandes **groupées par intention**, pas par ordre alphabétique.
+fn help() {
+    let title = |t: &str| paint(t, Tone::Bold);
+    let cmd = |c: &str, d: &str| format!("    {}  {d}", paint(&format!("{c:<18}"), Tone::Progress));
+    let example = |c: &str, d: &str| format!("    $ {}  {d}", paint(&format!("{c:<38}"), Tone::Progress));
+
+    let banner = r"
+                                 _
+ _ __   ___  _ __ ___  _ __ ___ (_) ___ _ __
+| '_ \ / _ \| '_ ` _ \| '_ ` _ \| |/ _ \ '__|
+| |_) | (_) | | | | | | | | | | | |  __/ |
+| .__/ \___/|_| |_| |_|_| |_| |_|_|\___|_|
+|_|";
+    println!("{}", paint(banner, Tone::Accent));
+    println!("  App Store Connect from any terminal · v{}", env!("CARGO_PKG_VERSION"));
+    println!("  versions, the Asset Library showcase, and the guard on version numbers");
+    println!();
+    println!("  {}", title("USAGE"));
+    println!("    $ pommier <command> [options]");
+    println!("    $ pommier <command> -h   command-specific help");
+    println!();
+    println!("  {}", title("GET STARTED"));
+    println!("{}", example("pommier config key AuthKey_XXXXXXXXXX.p8", "Import your API key (kept 0600)"));
+    println!("{}", example("pommier config issuer <ISSUER_ID>", "Set the issuer id"));
+    println!("{}", example("pommier config app com.example.App", "Pick the app"));
+    println!("{}", example("pommier config check", "Ask Apple whether it accepts the key"));
+    println!();
+    println!("  {}", title("VERSIONS"));
+    println!("{}", cmd("versions, ls", "Newest first, with the locales of live versions"));
+    println!("{}", cmd("available <number>", "Is this number still free? (exit 3 if taken)"));
+    println!();
+    println!("  {}", title("ASSET LIBRARY"));
+    println!("{}", cmd("assets status", "Images, states, and where a placement would go"));
+    println!("{}", cmd("assets push", "Upload, place on named locales, --submit for review"));
+    println!();
+    println!("  {}", title("CONFIGURATION"));
+    println!("{}", cmd("config", "Show each value and where it comes from"));
+    println!("{}", cmd("config key <.p8>", "Import an API key, verified first"));
+    println!("{}", cmd("config issuer", "Set the issuer id"));
+    println!("{}", cmd("config app", "Set the default app"));
+    println!("{}", cmd("config check", "Sign a token and ask Apple"));
+    println!("{}", cmd("config reset", "Remove the config file (keeps the keys)"));
+    println!();
+    println!("  {}", title("SHELL INTEGRATION"));
+    println!("{}", cmd("completions", "Print a completion script — bash, zsh, fish"));
+    println!();
+    println!("  {}", title("OPTIONS"));
+    println!("{}", cmd("--app <bundle id>", "Which app (env POMMIER_APP, or config app)"));
+    println!("{}", cmd("--json", "One JSON object on stdout — for scripts and CI"));
+    println!("{}", cmd("-q, --quiet", "Results only, no progress"));
+    println!("{}", cmd("-V, --version", "Print the version"));
+    println!();
+    println!("  {}", title("ENVIRONMENT (CI)"));
+    println!("    ASC_KEY_ID · ASC_ISSUER_ID · ASC_PRIVATE_KEY (the .p8 content) · POMMIER_APP");
+    println!();
+    println!("  Run {} for command-specific help.", command("pommier <command> -h"));
+}

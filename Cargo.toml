@@ -1,0 +1,28 @@
+[package]
+name = "pommier"
+version = "0.1.0"
+edition = "2024"
+description = "Parler a l'API App Store Connect depuis n'importe quel terminal — versions, vitrine, Asset Library"
+license = "MIT"
+repository = "https://github.com/gloiiire/pommier"
+
+# Pourquoi ces dépendances, et pas d'autres :
+#
+# - `ureq` plutôt que `reqwest` : un CLI fait une requête à la fois. `reqwest`
+#   tire tokio (un runtime async complet) pour ne rien paralléliser. `ureq` est
+#   synchrone, et compile en un binaire statique musl sans OpenSSL (rustls).
+# - `jsonwebtoken` : le JWT ES256 qu'Apple exige, sur `ring` — le même moteur
+#   cryptographique que rustls, donc une seule pile crypto dans le binaire.
+# - `libc` : une seule ligne, rendre à SIGPIPE son comportement Unix (cf. main).
+[dependencies]
+clap = { version = "4.6", features = ["derive", "env"] }
+clap_complete = "4.6"
+jsonwebtoken = "9.3"
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ureq = { version = "2.12", features = ["json"] }
+
+[profile.release]
+strip = true
+lto = true

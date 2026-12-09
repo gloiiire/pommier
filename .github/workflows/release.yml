@@ -1,0 +1,115 @@
+name: Release
+
+# Sur un tag vX.Y.Z : épreuves sur le commit tagué, puis trois binaires
+# attachés à la release GitHub, chacun avec son empreinte SHA-256 et une
+# attestation de provenance.
+#
+#   x86_64-unknown-linux-musl    les jobs ubuntu-latest (ONT, Pinkha)
+#   aarch64-unknown-linux-musl   les runners Linux ARM
+#   aarch64-apple-darwin         un runner macOS sans Homebrew
+#
+# **musl, pas glibc** : un binaire statique ne dépend d'aucune bibliothèque
+# du système, il tourne donc sur n'importe quelle distribution Linux, quelle
+# que soit sa version de glibc. Le TLS vient de rustls : pas d'OpenSSL.
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write      # gh release create
+  id-token: write      # attestation de provenance (OIDC)
+  attestations: write
+
+jobs:
+  # Rien n'est construit ni publié tant que les épreuves ne passent pas sur
+  # le commit exact qu'on tague — la CI ne se déclenche pas sur un tag.
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test
+
+      # Le tag, Cargo.toml et le CHANGELOG doivent dire la même version.
+      # Un tag posé à la main sans `scripts/publier.sh` s'arrête ici.
+      - name: Version anchors agree
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          cargo_version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          echo "tag = $tag · Cargo.toml = $cargo_version"
+          [ "$tag" = "$cargo_version" ] || { echo "::error::tag $tag ≠ Cargo.toml $cargo_version"; exit 1; }
+          grep -q "^## $tag " CHANGELOG.md || { echo "::error::CHANGELOG.md has no '## $tag' section"; exit 1; }
+
+  build:
+    needs: test
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-musl
+            os: ubuntu-latest
+          - target: aarch64-unknown-linux-musl
+            os: ubuntu-24.04-arm
+          - target: aarch64-apple-darwin
+            os: macos-15
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - name: musl toolchain
+        if: contains(matrix.target, 'musl')
+        run: sudo apt-get update -q && sudo apt-get install -y -q musl-tools
+      - run: cargo build --release --locked --target ${{ matrix.target }}
+
+      - name: Prove the binary runs, and is static on Linux
+        run: |
+          bin=target/${{ matrix.target }}/release/pommier
+          "$bin" --version
+          if [[ "${{ matrix.target }}" == *musl ]]; then
+            file "$bin" | grep -q 'statically linked' || { file "$bin"; echo "::error::not static"; exit 1; }
+          fi
+
+      - name: Package
+        run: |
+          name="pommier-${GITHUB_REF_NAME#v}-${{ matrix.target }}"
+          mkdir -p dist
+          tar -czf "dist/$name.tar.gz" -C "target/${{ matrix.target }}/release" pommier
+          (cd dist && shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256")
+
+      - uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: dist/*.tar.gz
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.target }}
+          path: dist/*
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      # Les notes de version : la section du CHANGELOG, et rien d'autre.
+      - name: Release notes
+        run: |
+          v="${GITHUB_REF_NAME#v}"
+          awk -v v="$v" '$0 ~ "^## "v" " {on=1; next} /^## / && on {exit} on' CHANGELOG.md > notes.md
+          test -s notes.md
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --title "pommier $GITHUB_REF_NAME" --notes-file notes.md

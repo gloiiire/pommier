@@ -1,0 +1,57 @@
+name: Install pommier
+description: Install a pinned pommier release on a GitHub Actions runner — App Store Connect from CI.
+author: Gloire Bikouta
+
+# Usage, dans un workflow :
+#
+#   - uses: gloiiire/pommier@v1.0.0
+#     with:
+#       version: 1.0.0
+#   - run: pommier available "$VERSION" --json
+#     env:
+#       ASC_KEY_ID:      ${{ secrets.ASC_KEY_ID }}
+#       ASC_ISSUER_ID:   ${{ secrets.ASC_ISSUER_ID }}
+#       ASC_PRIVATE_KEY: ${{ secrets.ASC_PRIVATE_KEY }}
+#       POMMIER_APP:     com.example.App
+#
+# **Une version figée, vérifiée.** L'archive est téléchargée depuis la
+# release, et son empreinte SHA-256 comparée à celle publiée à côté. Aucune
+# compilation : quelques secondes, sur ubuntu-latest comme sur un Mac.
+
+inputs:
+  version:
+    description: The pommier version to install, e.g. 1.0.0
+    required: true
+
+outputs:
+  path:
+    description: Absolute path of the installed binary
+    value: ${{ steps.install.outputs.path }}
+
+runs:
+  using: composite
+  steps:
+    - id: install
+      shell: bash
+      env:
+        VERSION: ${{ inputs.version }}
+      run: |
+        set -euo pipefail
+        version="${VERSION#v}"
+        case "${RUNNER_OS}-${RUNNER_ARCH}" in
+          Linux-X64)   target=x86_64-unknown-linux-musl ;;
+          Linux-ARM64) target=aarch64-unknown-linux-musl ;;
+          macOS-ARM64) target=aarch64-apple-darwin ;;
+          *) echo "::error::pommier has no build for ${RUNNER_OS}-${RUNNER_ARCH}"; exit 1 ;;
+        esac
+        name="pommier-${version}-${target}.tar.gz"
+        base="https://github.com/gloiiire/pommier/releases/download/v${version}"
+        dir="${RUNNER_TEMP}/pommier-${version}"
+        mkdir -p "$dir"
+        curl -fsSL --retry 3 -o "$dir/$name" "$base/$name"
+        curl -fsSL --retry 3 -o "$dir/$name.sha256" "$base/$name.sha256"
+        (cd "$dir" && shasum -a 256 -c "$name.sha256")
+        tar -xzf "$dir/$name" -C "$dir"
+        echo "$dir" >> "$GITHUB_PATH"
+        echo "path=$dir/pommier" >> "$GITHUB_OUTPUT"
+        "$dir/pommier" --version
