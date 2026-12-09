@@ -4,10 +4,22 @@ App Store Connect from any terminal — your Mac or a CI runner. One static
 binary, no Python, no runtime.
 
 ```
+pommier login                 find your API key, check it with Apple, pick the app
 pommier versions              the app's versions, newest first, with the locales of live ones
 pommier available 1.0.11      is this version number still free? (exit 3 if taken)
-pommier assets status         the Asset Library: images, states, where a placement would go
-pommier assets push …         upload showcase images, place them on NAMED locales, submit
+
+pommier build wait <n>        wait until Apple has processed a build (90 min by default)
+pommier beta <n> -g Beta      attach a build to a beta group, request beta review
+pommier submit <n> -f store.json [--assets]
+                              version, review contact, what's new, App Store review
+pommier review                beta and App Store review status (read-only)
+
+pommier listing push -f store.json --version 1.0.11 [--screenshots]
+                              texts, app info, category, age, price, screenshots
+pommier accessibility --url … --supports dark-interface
+                              the accessibility label — only flags Apple names
+pommier assets status | push  the Asset Library: showcase images and placements
+
 pommier config                the API key, the issuer, the app — and where each comes from
 ```
 
@@ -63,6 +75,44 @@ In GitHub Actions, a pinned, checksum-verified release binary
     ASC_PRIVATE_KEY: ${{ secrets.ASC_PRIVATE_KEY }}
     POMMIER_APP: com.example.App
 ```
+
+## The store file
+
+Texts belong to the app, not to pommier: they live in a JSON file of the
+app's repository, reviewed in diffs like code. `listing push` writes them;
+`submit` reads the review contact and the "what's new" from it.
+
+```json
+{
+  "locales": {
+    "fr-FR": {
+      "subtitle": "…", "description": "…", "promotional_text": "…", "keywords": "…",
+      "support_url": "…", "marketing_url": "…", "privacy_policy_url": "…",
+      "whats_new": { "1.0.11": "…", "default": "…" }
+    }
+  },
+  "content_rights": "DOES_NOT_USE_THIRD_PARTY_CONTENT",
+  "category": "PRODUCTIVITY",
+  "age_rating": { "violenceRealistic": "NONE", "gambling": false },
+  "price": { "tier": "free", "base_territory": "FRA" },
+  "review": {
+    "contact_first_name": "…", "contact_last_name": "…",
+    "contact_email": "$ASC_CONTACT_EMAIL", "contact_phone": "$ASC_CONTACT_PHONE",
+    "demo_account_required": false, "notes": "…"
+  },
+  "screenshots": { "IOS": { "APP_IPHONE_67": "Captures/iphone-6.9" } }
+}
+```
+
+- A value starting with `$` is read from the environment: a public
+  repository holds no e-mail and no phone number.
+- Unknown fields are refused, and every text is measured against Apple's
+  limit **before** anything is sent (Apple's own refusal names neither the
+  field nor the limit).
+- Review notes and "what's new" are written **only into empty fields** —
+  what a hand wrote is never replaced.
+- `age_rating` is passed as is, under Apple's own field names: pommier
+  guesses none.
 
 ## Credentials
 
@@ -158,6 +208,34 @@ Error codes: `no-credentials`, `bad-credentials`, `unauthorized`,
 pommier fails honestly. If a job must not fail because a showcase image did
 not go through, say so where it is read: `continue-on-error: true` on that
 step.
+
+## Parity with the Python scripts
+
+pommier ports the nine scripts of `ONTBibleApp/.github/scripts/` as they
+were at commit **`3b03b7f`** (9 December 2026) — deliberately **before**
+`5dfb0c5`, which fixed the `locs[0]` defect in the scripts themselves. The
+comparison is made against the code that had the defect, which is the one
+the three failed releases ran. Pinkha's port (`pinkha-app/pinkha`, branch
+`device`) contributed the base64 key, the beta-group propagation retry,
+category / age / price, and the showcase joined to the version's submission.
+
+| script | command |
+|---|---|
+| `asc.py` | `src/asc/` — token renewed before every request, lists followed to the end |
+| `version_libre.py` | `available` |
+| `bibliotheque.py` | `assets status`, `assets push` |
+| `beta.py` | `beta` (and `build wait`) |
+| `soumettre.py` | `submit` |
+| `fiche.py` | `listing push` |
+| `accessibilite.py` | `accessibility` |
+| `revue.py` | `review` — without printing the contact's e-mail or phone (CI logs are public) |
+
+## Google Play
+
+Not in 1.0. It will come as a sub-command, `pommier playstore …`, when a
+service account exists — its authentication (OAuth2 service account) and its
+transactional *edits* differ enough from App Store Connect to deserve their
+own adapter rather than a shared abstraction guessed in advance.
 
 ## Scope
 
