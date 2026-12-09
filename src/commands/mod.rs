@@ -8,6 +8,7 @@
 pub mod assets;
 pub mod available;
 pub mod check;
+pub mod login;
 pub mod versions;
 
 use serde_json::{Value, json};

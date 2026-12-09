@@ -51,6 +51,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Action {
+    /// Set everything up: find your API key, ask the issuer, pick the app
+    Login,
     /// List the app's versions, newest first, with the locales of live ones
     #[command(visible_alias = "ls")]
     Versions {
@@ -194,6 +196,7 @@ fn run(cli: Cli) -> Result<Outcome, Failure> {
             help();
             Ok(Outcome::Done)
         }
+        Some(Action::Login) => commands::login::run(&mut ctx, &home),
         Some(Action::Versions { platform, limit }) => commands::versions::run(&ctx, platform.map(Into::into), limit),
         Some(Action::Available { number, platform }) => commands::available::run(&ctx, &number, platform.into()),
         Some(Action::Assets { action }) => {
@@ -267,10 +270,9 @@ fn help() {
     println!("    $ pommier <command> -h   command-specific help");
     println!();
     println!("  {}", title("GET STARTED"));
-    println!("{}", example("pommier config key AuthKey_XXXXXXXXXX.p8", "Import your API key (kept 0600)"));
-    println!("{}", example("pommier config issuer <ISSUER_ID>", "Set the issuer id"));
-    println!("{}", example("pommier config app com.example.App", "Pick the app"));
-    println!("{}", example("pommier config check", "Ask Apple whether it accepts the key"));
+    println!("{}", example("pommier login", "Find your API key, check it with Apple, pick the app"));
+    println!("{}", example("pommier versions", "See the app's versions and their locales"));
+    println!("{}", example("pommier assets status", "See the showcase images and their placements"));
     println!();
     println!("  {}", title("VERSIONS"));
     println!("{}", cmd("versions, ls", "Newest first, with the locales of live versions"));

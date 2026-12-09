@@ -109,6 +109,11 @@ pub fn read_reservation(v: &Value, path: &str) -> Result<Reservation, Error> {
 // ── Le port, servi ───────────────────────────────────────────────────────
 
 impl AppStore for Asc {
+    fn apps(&self) -> Result<Vec<App>, Error> {
+        let path = "v1/apps";
+        self.client.get_all(path, &[("limit", "200")])?.iter().map(|a| read_app(a, path)).collect()
+    }
+
     fn app(&self, bundle_id: &str) -> Result<App, Error> {
         let path = "v1/apps";
         let apps = self.client.get_all(path, &[("filter[bundleId]", bundle_id), ("limit", "200")])?;

@@ -15,6 +15,9 @@ use super::{App, Error, Localizations, Platform, Version, VersionId};
 pub trait AppStore {
     // ── Lecture ──────────────────────────────────────────────────────────
 
+    /// Toutes les apps que la clé voit.
+    fn apps(&self) -> Result<Vec<App>, Error>;
+
     /// L'app de ce bundle — exactement celle-là, ou `AppNotFound`.
     fn app(&self, bundle_id: &str) -> Result<App, Error>;
 

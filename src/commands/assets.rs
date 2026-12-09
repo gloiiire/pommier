@@ -472,6 +472,9 @@ mod tests {
     }
 
     impl AppStore for FakeStore {
+        fn apps(&self) -> Result<Vec<App>, Error> {
+            Ok(vec![self.app("com.example.App")?])
+        }
         fn app(&self, bundle_id: &str) -> Result<App, Error> {
             Ok(App {
                 id: AppId("app".into()),
