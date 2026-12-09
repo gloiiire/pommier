@@ -52,7 +52,14 @@ struct Cli {
 #[derive(Subcommand)]
 enum Action {
     /// Set everything up: find your API key, ask the issuer, pick the app
-    Login,
+    Login {
+        /// The .p8 to import [default: the only AuthKey_*.p8 found, or ask]
+        #[arg(long, value_name = "FILE")]
+        key: Option<PathBuf>,
+        /// The issuer id [default: a UUID in the clipboard, or ask]
+        #[arg(long, value_name = "UUID")]
+        issuer: Option<String>,
+    },
     /// List the app's versions, newest first, with the locales of live ones
     #[command(visible_alias = "ls")]
     Versions {
@@ -302,7 +309,9 @@ fn run(cli: Cli) -> Result<Outcome, Failure> {
             help();
             Ok(Outcome::Done)
         }
-        Some(Action::Login) => commands::login::run(&mut ctx, &home),
+        Some(Action::Login { key, issuer }) => {
+            commands::login::run(&mut ctx, &home, commands::login::LoginFlags { key, issuer })
+        }
         Some(Action::Versions { platform, limit }) => commands::versions::run(&ctx, platform.map(Into::into), limit),
         Some(Action::Available { number, platform }) => commands::available::run(&ctx, &number, platform.into()),
         Some(Action::Assets { action }) => {

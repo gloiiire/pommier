@@ -105,43 +105,91 @@ fn issuer_from_clipboard() -> Option<String> {
 
 const API_KEYS_PAGE: &str = "https://appstoreconnect.apple.com/access/integrations/api";
 
-pub fn run(ctx: &mut Context, home: &Path) -> Result<Outcome, Failure> {
-    if !std::io::stdin().is_terminal() {
-        return Err(Failure::new("pommier login needs a terminal")
-            .reason("it asks questions; stdin is not a terminal")
-            .hint("in CI, set ASC_KEY_ID, ASC_ISSUER_ID, ASC_PRIVATE_KEY and POMMIER_APP instead")
-            .code("usage"));
+/// Ce que `login` sait déjà sans demander : les drapeaux de la ligne de
+/// commande. Sans terminal (`!` dans Claude Code, un script), ce sont eux qui
+/// tranchent ce qu'une question aurait tranché.
+pub struct LoginFlags {
+    pub key: Option<PathBuf>,
+    pub issuer: Option<String>,
+}
+
+fn numbered(items: &[String]) {
+    for (i, item) in items.iter().enumerate() {
+        eprintln!("   {}  {item}", paint(&format!("{:>2}", i + 1), Tone::Progress));
     }
+}
 
-    // ── 1-2. La clé
+/// La clé : le drapeau, sinon **la seule** trouvée, sinon une question — ou,
+/// sans terminal, la liste des candidates et le drapeau à ajouter.
+fn pick_key(ctx: &Context, home: &Path, flag: Option<PathBuf>, interactive: bool) -> Result<Option<PathBuf>, Failure> {
+    if let Some(k) = flag {
+        return Ok(Some(PathBuf::from(shellexpand_home(&k.display().to_string(), home))));
+    }
     let keys = find_keys(home);
-    let key = if keys.is_empty() {
-        eprintln!(
-            "{}",
-            line(
-                Icon::Warning,
-                "Key",
-                "none found",
-                "Searched",
-                Some("Downloads, Desktop, Documents, iCloud Drive, private_keys")
-            )
-        );
-        eprintln!("{}", sub_line("get one", &format!("{API_KEYS_PAGE} → Team Keys → + (App Manager)")));
-        let _ = Command::new("open").arg(API_KEYS_PAGE).status();
-        let typed = ask("Path to the downloaded AuthKey_XXXXXXXXXX.p8:")?;
-        PathBuf::from(shellexpand_home(&typed, home))
-    } else {
-        for (i, k) in keys.iter().enumerate() {
-            eprintln!("   {}  {}", paint(&format!("{:>2}", i + 1), Tone::Progress), k.display());
+    match keys.as_slice() {
+        [only] => {
+            eprintln!("{}", line(Icon::Item, "Key", &only.display().to_string(), "Found", Some("the only one")));
+            Ok(Some(only.clone()))
         }
-        keys[choose("Which API key?", keys.len(), 0)?].clone()
-    };
-    config::import_key(&mut ctx.config, &key, None)?;
+        [] if ctx.config.private_key().ok().is_some_and(|(r, _)| r.value.is_some()) => {
+            eprintln!("{}", line(Icon::Success, "Key", "already imported", "Kept", None));
+            Ok(None)
+        }
+        [] => {
+            eprintln!(
+                "{}",
+                line(
+                    Icon::Warning,
+                    "Key",
+                    "none found",
+                    "Searched",
+                    Some("Downloads, Desktop, Documents, iCloud Drive, private_keys")
+                )
+            );
+            eprintln!("{}", sub_line("get one", &format!("{API_KEYS_PAGE} → Team Keys → + (App Manager)")));
+            let _ = Command::new("open").arg(API_KEYS_PAGE).status();
+            if !interactive {
+                return Err(Failure::new("No API key found")
+                    .hint("download it from the page just opened, then: pommier login --key <AuthKey_XXXXXXXXXX.p8>")
+                    .code("no-credentials"));
+            }
+            let typed = ask("Path to the downloaded AuthKey_XXXXXXXXXX.p8:")?;
+            Ok(Some(PathBuf::from(shellexpand_home(&typed, home))))
+        }
+        several => {
+            numbered(&several.iter().map(|k| k.display().to_string()).collect::<Vec<_>>());
+            if !interactive {
+                return Err(Failure::new(format!("{} API keys found — which one?", several.len()))
+                    .hint("pommier login --key <one of the paths above>")
+                    .code("usage"));
+            }
+            Ok(Some(several[choose("Which API key?", several.len(), 0)?].clone()))
+        }
+    }
+}
 
-    // ── 3. L'issuer
+/// L'issuer : le drapeau, sinon un UUID du presse-papiers, sinon celui déjà
+/// enregistré, sinon une question.
+fn pick_issuer(ctx: &Context, flag: Option<String>, interactive: bool) -> Result<String, Failure> {
+    if let Some(i) = flag {
+        return Ok(i.trim().to_ascii_lowercase());
+    }
+    let clipboard = issuer_from_clipboard();
     let current = ctx.config.issuer_id().value;
-    let suggestion = issuer_from_clipboard().or(current);
-    let issuer = loop {
+    if !interactive {
+        if let Some(c) = clipboard {
+            eprintln!("{}", line(Icon::Item, "Issuer", &c, "From clipboard", None));
+            return Ok(c);
+        }
+        return current.ok_or_else(|| {
+            Failure::new("No issuer id")
+                .reason("it is not in the clipboard, and none is saved")
+                .hint(format!("copy it from {API_KEYS_PAGE} (above the keys), then run login again — or pass --issuer"))
+                .code("no-credentials")
+        });
+    }
+    let suggestion = clipboard.or(current);
+    loop {
         let prompt = match &suggestion {
             Some(s) => format!("Issuer id [{s}]:"),
             None => "Issuer id (above the keys list, on the same page):".into(),
@@ -149,26 +197,53 @@ pub fn run(ctx: &mut Context, home: &Path) -> Result<Outcome, Failure> {
         let typed = ask(&prompt)?;
         let value = if typed.is_empty() { suggestion.clone().unwrap_or_default() } else { typed.to_ascii_lowercase() };
         if config::is_issuer(&value) {
-            break value;
+            return Ok(value);
         }
         eprintln!("   an issuer id is a UUID: 8-4-4-4-12 hexadecimal digits");
-    };
+    }
+}
+
+pub fn run(ctx: &mut Context, home: &Path, flags: LoginFlags) -> Result<Outcome, Failure> {
+    let interactive = std::io::stdin().is_terminal();
+
+    // ── 1-2. La clé
+    if let Some(key) = pick_key(ctx, home, flags.key, interactive)? {
+        config::import_key(&mut ctx.config, &key, None)?;
+    }
+
+    // ── 3. L'issuer
+    let issuer = pick_issuer(ctx, flags.issuer, interactive)?;
     config::set_issuer(&mut ctx.config, issuer)?;
 
     // ── 4. La preuve, puis 5. l'app
     let store = Asc { client: Client::new(ctx.config.credentials()?) };
     let mut apps = store.apps()?;
-    println!("{}", line(Icon::Success, "Apple", "accepted", "Authorized", None));
+    println!(
+        "{}",
+        line(Icon::Success, "Apple", "accepted", "Authorized", Some(&format!("{} app(s) visible", apps.len())))
+    );
     apps.sort_by(|a, b| a.name.cmp(&b.name));
-    match apps.len() {
-        0 => println!("{}", sub_line("apps", "this key sees no app — create its record in App Store Connect")),
-        1 => config::set_app(&mut ctx.config, apps[0].bundle_id.clone())?,
-        n => {
-            for (i, a) in apps.iter().enumerate() {
-                eprintln!("   {}  {}  {}", paint(&format!("{:>2}", i + 1), Tone::Progress), a.name, a.bundle_id);
+    let wanted = ctx.app_flag.clone();
+    match (wanted, apps.len()) {
+        (Some(bundle), _) => {
+            if !apps.iter().any(|a| a.bundle_id == bundle) {
+                return Err(crate::domain::Error::AppNotFound(bundle).into());
             }
-            let picked = choose("Default app?", n, 0)?;
-            config::set_app(&mut ctx.config, apps[picked].bundle_id.clone())?;
+            config::set_app(&mut ctx.config, bundle)?;
+        }
+        (None, 0) => println!("{}", sub_line("apps", "this key sees no app — create its record in App Store Connect")),
+        (None, 1) => config::set_app(&mut ctx.config, apps[0].bundle_id.clone())?,
+        (None, n) => {
+            numbered(&apps.iter().map(|a| format!("{}  {}", a.name, a.bundle_id)).collect::<Vec<_>>());
+            if interactive {
+                let picked = choose("Default app?", n, 0)?;
+                config::set_app(&mut ctx.config, apps[picked].bundle_id.clone())?;
+            } else {
+                println!(
+                    "{}",
+                    line(Icon::Warning, "App", "not chosen", "Pending", Some("pommier config app <bundle id above>"))
+                );
+            }
         }
     }
     println!();
