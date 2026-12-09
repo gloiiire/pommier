@@ -77,7 +77,14 @@ jobs:
           bin=target/${{ matrix.target }}/release/pommier
           "$bin" --version
           if [[ "${{ matrix.target }}" == *musl ]]; then
-            file "$bin" | grep -q 'statically linked' || { file "$bin"; echo "::error::not static"; exit 1; }
+            # `statically linked` ou `static-pie linked` (statique ET chargé à
+            # une adresse aléatoire, le défaut de Rust pour musl) : les deux
+            # vont. Ce qu'on refuse, c'est une dépendance dynamique.
+            kind=$(file "$bin")
+            echo "$kind"
+            if echo "$kind" | grep -q 'dynamically linked' || ! echo "$kind" | grep -q 'static'; then
+              echo "::error::not a static binary"; exit 1
+            fi
           fi
 
       - name: Package
