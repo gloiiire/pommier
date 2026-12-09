@@ -119,6 +119,13 @@ pub enum VersionPlan {
 /// viderait la liste, et l'on créerait une version de plus à chaque passage.
 pub fn plan_version(versions: &[Version], platform: Platform, number: &str) -> Result<VersionPlan, Error> {
     let mine: Vec<&Version> = versions.iter().filter(|v| v.platform.is_none_or(|p| p == platform)).collect();
+    // **Un numéro acquis l'emporte sur tout.** Sans cette garde, un brouillon
+    // 1.0.10 aurait été « renommé » en 1.0.9 — déjà en vente — parce qu'on
+    // cherchait d'abord un brouillon (trouvé par `listing --dry-run`, le
+    // 10 décembre 2026 ; `fiche.py` et `soumettre.py` avaient le même ordre).
+    if let Some(v) = mine.iter().find(|v| v.number == number && v.state.family() == super::StateFamily::Taken) {
+        return Ok(VersionPlan::Taken { state: v.state.0.clone() });
+    }
     let editable: Vec<&&Version> = mine.iter().filter(|v| v.state.family() == super::StateFamily::Editable).collect();
     match editable.as_slice() {
         [v] if v.number == number => Ok(VersionPlan::Reuse(v.id.clone())),
@@ -208,6 +215,27 @@ mod tests {
         assert_eq!(
             plan_version(&vs, Platform::Ios, "1.0.9").expect("plan"),
             VersionPlan::Taken { state: "READY_FOR_SALE".into() }
+        );
+    }
+
+    /// Le cas réel d'ONT : un brouillon 1.0.10, et 1.0.9 déjà en vente.
+    #[test]
+    fn a_released_number_is_never_given_to_a_draft() {
+        let vs = [
+            v("live", "1.0.9", Some(Platform::Ios), "READY_FOR_DISTRIBUTION"),
+            v("draft", "1.0.10", Some(Platform::Ios), "PREPARE_FOR_SUBMISSION"),
+        ];
+        assert_eq!(
+            plan_version(&vs, Platform::Ios, "1.0.9").expect("plan"),
+            VersionPlan::Taken { state: "READY_FOR_DISTRIBUTION".into() }
+        );
+        assert_eq!(
+            plan_version(&vs, Platform::Ios, "1.0.10").expect("plan"),
+            VersionPlan::Reuse(VersionId("draft".into()))
+        );
+        assert_eq!(
+            plan_version(&vs, Platform::Ios, "1.0.11").expect("plan"),
+            VersionPlan::Rename { id: VersionId("draft".into()), from: "1.0.10".into() }
         );
     }
 

@@ -34,6 +34,8 @@ pub struct ListingRequest {
     pub screenshots: bool,
     /// La langue qui reçoit les captures [défaut : la langue principale].
     pub screenshots_locale: Option<String>,
+    /// Tout lire, tout dire, ne rien écrire.
+    pub dry_run: bool,
 }
 
 /// Un jeu de captures prêt à partir : type d'affichage et fichiers lus.
@@ -98,6 +100,10 @@ fn run_with(
     let versions = store.versions(&app)?;
     let locales: Vec<(Locale, &crate::domain::listing::LocaleText)> =
         file.locales.iter().map(|(code, t)| Ok((code.parse()?, t))).collect::<Result<_, crate::domain::Error>>()?;
+
+    if req.dry_run {
+        return dry_run(ctx, store, file, req, &versions, &locales, &shots);
+    }
 
     // ── La version
     let version: Option<VersionId> = match plan_version(&versions, req.platform, &req.version)? {
@@ -226,5 +232,96 @@ fn run_with(
         "content_rights": file.content_rights,
         "screenshots": uploaded,
     }));
+    Ok(Outcome::Done)
+}
+
+/// `--dry-run` : la version visée, les langues, ce qui serait écrit.
+fn dry_run(
+    ctx: &Context,
+    store: &(impl AppStore + Releases + Listing),
+    file: &StoreFile,
+    req: &ListingRequest,
+    versions: &[crate::domain::Version],
+    locales: &[(Locale, &crate::domain::listing::LocaleText)],
+    shots: &[ScreenshotSet],
+) -> Result<Outcome, Failure> {
+    let would = |what: &str, detail: &str| ctx.result(line(Icon::Action, "Would", what, "→", Some(detail)));
+    let mut taken = false;
+    let target = match plan_version(versions, req.platform, &req.version)? {
+        VersionPlan::Reuse(id) => {
+            ctx.result(line(Icon::Success, "Version", &req.version, "Reused", Some(req.platform.label())));
+            Some(id)
+        }
+        VersionPlan::Rename { id, from } => {
+            would("rename", &format!("version {from} → {}", req.version));
+            Some(id)
+        }
+        VersionPlan::Create => {
+            would("create", &format!("version {}", req.version));
+            None
+        }
+        VersionPlan::Taken { state } => {
+            ctx.result(line(
+                Icon::Warning,
+                "Version",
+                &req.version,
+                &state,
+                Some("not editable — version texts skipped"),
+            ));
+            None
+        }
+    };
+    let existing: Vec<String> = match &target {
+        Some(v) => store.localizations(v)?.codes().iter().map(|l| l.code().to_owned()).collect(),
+        None => Vec::new(),
+    };
+    for (locale, text) in locales {
+        // La version prise : seuls les champs de la fiche d'app partent.
+        if taken {
+            let app_level: Vec<&str> =
+                [("subtitle", text.subtitle.is_some()), ("privacy URL", text.privacy_policy_url.is_some())]
+                    .iter()
+                    .filter(|(_, present)| *present)
+                    .map(|(n, _)| *n)
+                    .collect();
+            if !app_level.is_empty() {
+                would("update", &format!("{} app info: {}", locale.code(), app_level.join(", ")));
+            }
+            continue;
+        }
+        let how = if existing.iter().any(|c| c == locale.code()) { "update" } else { "create" };
+        let fields = [
+            ("description", text.description.is_some()),
+            ("keywords", text.keywords.is_some()),
+            ("promotional text", text.promotional_text.is_some()),
+            ("support URL", text.support_url.is_some()),
+            ("marketing URL", text.marketing_url.is_some()),
+            ("what's new", text.whats_new_for(&req.version).is_some()),
+            ("subtitle", text.subtitle.is_some()),
+            ("privacy URL", text.privacy_policy_url.is_some()),
+        ];
+        let named: Vec<&str> = fields.iter().filter(|(_, present)| *present).map(|(n, _)| *n).collect();
+        would(
+            how,
+            &format!("{} texts: {}", locale.code(), if named.is_empty() { "none".into() } else { named.join(", ") }),
+        );
+    }
+    if let Some(r) = &file.content_rights {
+        would("declare", &format!("content rights {r}"));
+    }
+    if let Some(c) = &file.category {
+        would("set", &format!("category {c}"));
+    }
+    if let Some(a) = &file.age_rating {
+        would("set", &format!("age rating ({} answers)", a.len()));
+    }
+    if let Some(p) = &file.price {
+        would("set", &format!("free price, base territory {}", p.base_territory));
+    }
+    for set in shots.iter().filter(|_| !taken) {
+        would("replace", &format!("{}: {} screenshot(s)", set.display_type, set.files.len()));
+    }
+    ctx.say("\n dry run — nothing was changed".into());
+    ctx.emit(&json!({ "dry_run": true, "version": req.version, "locales": locales.iter().map(|(l, _)| l.code()).collect::<Vec<_>>() }));
     Ok(Outcome::Done)
 }

@@ -24,6 +24,8 @@ pub struct BetaRequest {
     pub locale: Option<String>,
     pub platform: Platform,
     pub wait: Wait,
+    /// Tout lire, tout dire, ne rien écrire.
+    pub dry_run: bool,
 }
 
 const DEFAULT_NOTES: &str = "New development build.";
@@ -55,6 +57,33 @@ fn run_with(ctx: &Context, store: &(impl AppStore + Releases), req: BetaRequest)
     ctx.say(line(Icon::Item, "Group", &group.name, kind, None));
 
     let build = wait_for_build(ctx, store, &app, &req.number, req.platform, req.wait)?;
+
+    if req.dry_run {
+        let notes = beta_notes(req.notes.as_deref().unwrap_or_default(), DEFAULT_NOTES);
+        let would = |what: &str, detail: &str| ctx.result(line(Icon::Action, "Would", what, "→", Some(detail)));
+        would("set", &format!("test notes: {notes}"));
+        let review = if group.internal {
+            ctx.result(line(
+                Icon::Success,
+                "Beta",
+                &req.number,
+                "Internal group",
+                Some("nothing to attach, no review"),
+            ));
+            None
+        } else {
+            would("attach", &format!("build {} to {}", req.number, group.name));
+            let state = store.beta_review_state(&build.id)?;
+            match &state {
+                Some(s) => ctx.result(line(Icon::Success, "Review", &req.number, "Already requested", Some(s))),
+                None => would("request", "beta review"),
+            }
+            state
+        };
+        ctx.say("\n dry run — nothing was changed".into());
+        ctx.emit(&json!({ "dry_run": true, "build": build.id.0, "group": group.name, "internal": group.internal, "notes": notes, "beta_review": review }));
+        return Ok(Outcome::Done);
+    }
 
     // Les notes **avant** le rattachement : un testeur peut recevoir la
     // notification dans la seconde qui suit.

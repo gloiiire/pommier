@@ -99,6 +99,9 @@ enum Action {
         /// Locale for the notes if the build has none yet [default: the app's primary locale]
         #[arg(short, long)]
         locale: Option<String>,
+        /// Read everything, say what would be written, write nothing
+        #[arg(long)]
+        dry_run: bool,
         #[command(flatten)]
         wait: WaitArgs,
     },
@@ -204,6 +207,9 @@ enum ListingAction {
         /// Locale that receives the screenshots [default: the app's primary locale]
         #[arg(long, value_name = "CODE")]
         screenshots_locale: Option<String>,
+        /// Read everything, say what would be written, write nothing
+        #[arg(long)]
+        dry_run: bool,
     },
 }
 
@@ -357,7 +363,7 @@ fn run(cli: Cli) -> Result<Outcome, Failure> {
         Some(Action::Build { action: BuildAction::Wait { build, wait } }) => {
             commands::build::run(&ctx, &build, wait.platform.into(), wait.wait())
         }
-        Some(Action::Beta { build, group, notes, locale, wait }) => commands::beta::run(
+        Some(Action::Beta { build, group, notes, locale, dry_run, wait }) => commands::beta::run(
             &ctx,
             commands::beta::BetaRequest {
                 number: build,
@@ -366,6 +372,7 @@ fn run(cli: Cli) -> Result<Outcome, Failure> {
                 locale,
                 platform: wait.platform.into(),
                 wait: wait.wait(),
+                dry_run,
             },
         ),
         Some(Action::Submit { build, file, assets, dry_run, wait }) => commands::submit::run(
@@ -380,7 +387,7 @@ fn run(cli: Cli) -> Result<Outcome, Failure> {
             },
         ),
         Some(Action::Listing {
-            action: ListingAction::Push { file, version, platform, screenshots, screenshots_locale },
+            action: ListingAction::Push { file, version, platform, screenshots, screenshots_locale, dry_run },
         }) => commands::listing::run(
             &ctx,
             commands::listing::ListingRequest {
@@ -389,6 +396,7 @@ fn run(cli: Cli) -> Result<Outcome, Failure> {
                 platform: platform.into(),
                 screenshots,
                 screenshots_locale,
+                dry_run,
             },
         ),
         Some(Action::Accessibility { url, supports }) => {
