@@ -3,6 +3,10 @@
 App Store Connect from any terminal — your Mac or a CI runner. One static
 binary, no Python, no runtime.
 
+Made for **Apple developers**. When the same app also ships on Android,
+`pommier playstore` (coming in 1.x) will drop it on Google Play too — same
+tool, same habits.
+
 ```
 pommier login                 find your API key, check it with Apple, pick the app
 pommier versions              the app's versions, newest first, with the locales of live ones
@@ -232,8 +236,9 @@ category / age / price, and the showcase joined to the version's submission.
 
 ## Google Play
 
-Not in 1.0. It will come as a sub-command, `pommier playstore …`, when a
-service account exists — its authentication (OAuth2 service account) and its
+pommier is an Apple developer's tool first. For the apps that also go to
+Android, Google Play will come as a sub-command, `pommier playstore …`, in
+1.x — not in 1.0. Its authentication (OAuth2 service account) and its
 transactional *edits* differ enough from App Store Connect to deserve their
 own adapter rather than a shared abstraction guessed in advance.
 
