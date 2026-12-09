@@ -24,7 +24,7 @@ use super::{Context, Outcome};
 use crate::domain::listing::{StoreFile, resolve};
 use crate::domain::port::{AppStore, Releases, ReviewContact};
 use crate::domain::release::{VersionPlan, is_first_version, plan_version};
-use crate::domain::showcase::ImageFamily;
+use crate::domain::showcase::{ImageFamily, ImageId};
 use crate::domain::{Error, Platform, VersionId};
 use crate::ui::{Failure, Icon, line, sub_line};
 
@@ -33,8 +33,10 @@ pub struct SubmitRequest {
     pub file: std::path::PathBuf,
     pub platform: Platform,
     pub wait: Wait,
-    /// Joindre les images de l'Asset Library prêtes à la même soumission.
-    pub assets: bool,
+    /// Les images de l'Asset Library à joindre, **par nom de fichier**.
+    pub assets: Vec<String>,
+    /// Tout lire, tout dire, ne rien écrire.
+    pub dry_run: bool,
 }
 
 pub fn load_store_file(path: &Path) -> Result<StoreFile, Failure> {
@@ -59,6 +61,48 @@ fn contact(file: &StoreFile) -> Result<(ReviewContact, Option<String>), Failure>
         notes: None,
     };
     Ok((c, review.notes.clone()))
+}
+
+/// Les images nommées, choisies dans la bibliothèque — **lu avant toute
+/// écriture**.
+///
+/// Joindre « tout ce qui est prêt » serait faux : la bibliothèque réelle
+/// d'ONT porte douze `01.png`…`04.png` en `PREPARE_FOR_SUBMISSION`, des lots
+/// orphelins qui ne sont pas la vitrine (mesuré par `submit --dry-run`, le
+/// 10 décembre 2026). On nomme les images qui partent, comme on nomme les
+/// langues. L'état de chacune est écrit, jointe ou non.
+fn select_assets(
+    ctx: &Context,
+    store: &impl AppStore,
+    app: &crate::domain::App,
+    names: &[String],
+) -> Result<Vec<ImageId>, Failure> {
+    if names.is_empty() {
+        return Ok(Vec::new());
+    }
+    let present = store.images(&store.library(app)?)?;
+    let mut chosen = Vec::new();
+    for name in names {
+        let best = present
+            .iter()
+            .filter(|i| &i.file_name == name)
+            .filter_map(|i| i.state.family().reuse_rank().map(|r| (r, i)))
+            .min_by_key(|(r, _)| *r)
+            .map(|(_, i)| i)
+            .ok_or_else(|| {
+                Failure::new(format!("No usable image named {name} in the Asset Library"))
+                    .reason("absent, or only rejected or archived copies")
+                    .hint(format!("pommier assets push --extra {name}"))
+                    .code("asset-missing")
+            })?;
+        if best.state.family() == ImageFamily::Ready {
+            ctx.say(line(Icon::Item, "Image", name, "Joins", Some(&best.state.0)));
+            chosen.push(best.id.clone());
+        } else {
+            ctx.say(line(Icon::Success, "Image", name, "Already reviewed", Some(&best.state.0)));
+        }
+    }
+    Ok(chosen)
 }
 
 pub fn run(ctx: &Context, req: SubmitRequest) -> Result<Outcome, Failure> {
@@ -104,6 +148,10 @@ pub fn run_with(
     // divergent dès qu'une livraison est rejouée sur un commit plus ancien.
     let number = store.build_version_string(&build.id)?;
     let versions = store.versions(&app)?;
+    let images = select_assets(ctx, store, &app, &req.assets)?;
+    if req.dry_run {
+        return dry_run(ctx, store, file, req, &number, &versions, images.len());
+    }
 
     // ── 2-3. La version, et les captures avant toute écriture quand c'est possible
     let version = match plan_version(&versions, req.platform, &number)? {
@@ -162,26 +210,78 @@ pub fn run_with(
         }
     }
 
-    // ── 7. La soumission — la vitrine part avec la version
-    //
-    // L'état de **chaque** image est écrit, jointe ou non : chez Pinkha, un
-    // filtre muet a écrit « rien à joindre » alors que les images partaient.
-    let mut images = Vec::new();
-    if req.assets {
-        let library = store.library(&app)?;
-        for image in store.images(&library)? {
-            let joins = image.state.family() == ImageFamily::Ready;
-            let status = if joins { "Joins" } else { "Stays" };
-            ctx.say(line(Icon::Item, "Image", &image.file_name, status, Some(&image.state.0)));
-            if joins {
-                images.push(image.id);
-            }
-        }
-    }
+    // ── 7. La soumission — la vitrine (choisie plus haut) part avec la version
     let state = store.submit_version(&app, req.platform, &version, &images)?;
     ctx.result(line(Icon::Success, "Submitted", &number, &state, Some(req.platform.label())));
     let joined: Vec<&str> = images.iter().map(|i| i.0.as_str()).collect();
     ctx.emit(&json!({ "version": number, "version_id": version.0, "build": build.id.0, "state": state, "first_version": first, "images": joined }));
+    Ok(Outcome::Done)
+}
+
+/// `--dry-run` : les mêmes lectures, et ce qui **serait** écrit.
+fn dry_run(
+    ctx: &Context,
+    store: &(impl AppStore + Releases),
+    file: &StoreFile,
+    req: &SubmitRequest,
+    number: &str,
+    versions: &[crate::domain::Version],
+    images: usize,
+) -> Result<Outcome, Failure> {
+    let would = |what: &str, detail: &str| ctx.result(line(Icon::Action, "Would", what, "→", Some(detail)));
+    let existing = match plan_version(versions, req.platform, number)? {
+        VersionPlan::Taken { state } => return Err(Error::VersionTaken { number: number.to_owned(), state }.into()),
+        VersionPlan::Create => {
+            would("create", &format!("version {number} ({})", req.platform.label()));
+            None
+        }
+        VersionPlan::Reuse(id) => {
+            ctx.result(line(Icon::Success, "Version", number, "Reused", Some(req.platform.label())));
+            Some(id)
+        }
+        VersionPlan::Rename { id, from } => {
+            would("rename", &format!("version {from} → {number}"));
+            Some(id)
+        }
+    };
+    let mut plan = json!({ "version": number, "create": existing.is_none() });
+    if let Some(v) = &existing {
+        let shots = store.screenshot_count(v);
+        match shots {
+            Some(0) => return Err(Error::NoScreenshots(req.platform).into()),
+            Some(n) => ctx.result(line(Icon::Success, "Shots", &n.to_string(), "Present", None)),
+            None => ctx.result(line(Icon::Warning, "Shots", "unknown", "Not checked", None)),
+        }
+        let notes = store.review_detail(v)?.map(|d| d.notes.trim().chars().count()).unwrap_or(0);
+        if notes > 0 {
+            ctx.result(line(Icon::Success, "Notes", &format!("{notes} chars"), "Kept", Some("written by hand")));
+        } else {
+            would("seed", "review notes from the store file");
+        }
+        let first = is_first_version(versions, req.platform, v);
+        let mut whats_new = Vec::new();
+        if !first {
+            for loc in store.localized_versions(v)? {
+                let code = loc.locale.code().to_owned();
+                if !loc.whats_new.trim().is_empty() {
+                    ctx.result(line(Icon::Success, "What's new", &code, "Kept", None));
+                    whats_new.push(json!({ "locale": code, "action": "keep" }));
+                } else if file.locales.get(&code).and_then(|t| t.whats_new_for(number)).is_some() {
+                    would("set", &format!("what's new in {code}"));
+                    whats_new.push(json!({ "locale": code, "action": "set" }));
+                } else {
+                    return Err(Error::WhatsNewMissing { locale: code, version: number.to_owned() }.into());
+                }
+            }
+        }
+        plan = json!({ "version": number, "create": false, "screenshots": shots, "notes_chars": notes, "whats_new": whats_new });
+    }
+    if images > 0 {
+        would("join", &format!("{images} Asset Library image(s)"));
+    }
+    would("attach", &format!("build {} and submit for review", req.number));
+    ctx.say("\n dry run — nothing was changed".into());
+    ctx.emit(&json!({ "dry_run": true, "plan": plan }));
     Ok(Outcome::Done)
 }
 
@@ -394,7 +494,8 @@ mod tests {
             file: "store.json".into(),
             platform: Platform::Ios,
             wait: Wait { minutes: 1, named: true },
-            assets: false,
+            assets: vec![],
+            dry_run: false,
         }
     }
 
@@ -487,12 +588,36 @@ mod tests {
             file_name: format!("{id}.png"),
             state: ImageState(state.into()),
         };
-        fake.images =
-            vec![image("a", "PREPARE_FOR_SUBMISSION"), image("b", "READY_FOR_REVIEW"), image("c", "APPROVED")];
+        fake.images = vec![
+            image("a", "PREPARE_FOR_SUBMISSION"),
+            image("b", "READY_FOR_REVIEW"),
+            image("c", "APPROVED"),
+            image("orphan", "PREPARE_FOR_SUBMISSION"),
+        ];
         let mut req = request();
-        req.assets = true;
+        req.assets = vec!["a.png".into(), "b.png".into(), "c.png".into()];
         run_with(&ctx(), &fake, &file(), &req).expect("soumission");
-        assert!(fake.writes().contains(&"submit v2 images=2".to_string()));
+        // a et b sont prêtes ; c est déjà revue ; l'orpheline, non nommée, reste.
+        assert!(fake.writes().contains(&"submit v2 images=2".to_string()), "{:?}", fake.writes());
+    }
+
+    #[test]
+    fn a_named_asset_that_does_not_exist_fails_before_any_write() {
+        let fake = Fake::new();
+        let mut req = request();
+        req.assets = vec!["absent.png".into()];
+        let f = run_with(&ctx(), &fake, &file(), &req).expect_err("image absente");
+        assert_eq!(f.code, Some("asset-missing"));
+        assert!(fake.writes().is_empty());
+    }
+
+    #[test]
+    fn dry_run_writes_nothing() {
+        let fake = Fake::new();
+        let mut req = request();
+        req.dry_run = true;
+        run_with(&ctx(), &fake, &file(), &req).expect("dry run");
+        assert!(fake.writes().is_empty(), "{:?}", fake.writes());
     }
 
     #[test]

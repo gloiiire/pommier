@@ -109,9 +109,12 @@ enum Action {
         /// The store file (JSON) with the review contact and what's new
         #[arg(short, long, value_name = "FILE")]
         file: PathBuf,
-        /// Also join the Asset Library images that are ready to the same submission
+        /// An Asset Library image to join to the same submission, by file name (repeatable)
+        #[arg(long = "asset", value_name = "FILE_NAME")]
+        assets: Vec<String>,
+        /// Read everything, say what would be written, write nothing
         #[arg(long)]
-        assets: bool,
+        dry_run: bool,
         #[command(flatten)]
         wait: WaitArgs,
     },
@@ -365,7 +368,7 @@ fn run(cli: Cli) -> Result<Outcome, Failure> {
                 wait: wait.wait(),
             },
         ),
-        Some(Action::Submit { build, file, assets, wait }) => commands::submit::run(
+        Some(Action::Submit { build, file, assets, dry_run, wait }) => commands::submit::run(
             &ctx,
             commands::submit::SubmitRequest {
                 number: build,
@@ -373,6 +376,7 @@ fn run(cli: Cli) -> Result<Outcome, Failure> {
                 platform: wait.platform.into(),
                 wait: wait.wait(),
                 assets,
+                dry_run,
             },
         ),
         Some(Action::Listing {
