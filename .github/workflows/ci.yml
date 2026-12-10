@@ -18,13 +18,9 @@ permissions:
 jobs:
   # Linux ET macOS : pommier tourne sur les deux (CI ubuntu, Mac de l'auteur).
   # Une différence de plateforme (permissions 0600, chemins) se voit ici.
-  test:
-    name: Test (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-15]
-    runs-on: ${{ matrix.os }}
+  test-linux:
+    name: Test (Linux)
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
@@ -32,6 +28,38 @@ jobs:
           toolchain: 1.100.1
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test
+
+  # **macOS sur le runner local de l'auteur**, pas chez GitHub : le
+  # 10 décembre 2026, deux jobs `macos-15` ont attendu quinze minutes puis
+  # été annulés faute de machine (« capacity constraints »).
+  test-macos:
+    name: Test (macOS, local)
+    runs-on: [self-hosted, macOS, ARM64, pommier]
+    # Le dépôt est public : le code d'un fork ne tourne jamais sur la machine
+    # de l'auteur. Une branche poussée ici, elle, est testée.
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+    # Un runner local éteint laisserait le job en file pour toujours.
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      # **Le runner local est la machine de l'auteur.** `rust-toolchain`
+      # installe sa chaîne et en fait la chaîne par défaut : sans cette
+      # étape, il le ferait dans ~/.rustup, celui de l'auteur. RUSTUP_HOME
+      # et CARGO_HOME pointent donc dans le cache d'outils du runner.
+      - name: Keep Rust away from the author's ~/.rustup
+        if: runner.environment == 'self-hosted'
+        run: |
+          echo "RUSTUP_HOME=$RUNNER_TOOL_CACHE/rustup" >> "$GITHUB_ENV"
+          echo "CARGO_HOME=$RUNNER_TOOL_CACHE/cargo" >> "$GITHUB_ENV"
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: 1.100.1
+          components: clippy, rustfmt
+      # Pas de rust-cache : le dossier de travail du runner local persiste
+      # d'une exécution à l'autre, `target/` compris.
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test

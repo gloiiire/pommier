@@ -6,7 +6,14 @@ name: Release
 #
 #   x86_64-unknown-linux-musl    les jobs ubuntu-latest (ONT, Pinkha)
 #   aarch64-unknown-linux-musl   les runners Linux ARM
-#   aarch64-apple-darwin         un runner macOS sans Homebrew
+#   aarch64-apple-darwin         le runner local de l'auteur (M3 Max)
+#
+# **macOS sur le runner local, pas chez GitHub.** Le 10 décembre 2026, la
+# release v1.0.5 a attendu un runner `macos-15` quinze minutes, puis GitHub
+# l'a annulée : « not acquired by Runner of type hosted… capacity
+# constraints ». Deux fois dans la journée. C'est le motif qui a fait passer
+# ONT sur ses runners locaux. Ce job ne tourne que sur un tag ou un
+# lancement manuel — donc jamais sur le code d'un fork.
 #
 # **musl, pas glibc** : un binaire statique ne dépend d'aucune bibliothèque
 # du système, il tourne donc sur n'importe quelle distribution Linux, quelle
@@ -68,10 +75,20 @@ jobs:
           - target: aarch64-unknown-linux-musl
             os: ubuntu-24.04-arm
           - target: aarch64-apple-darwin
-            os: macos-15
+            os: [self-hosted, macOS, ARM64, pommier]
+    name: build (${{ matrix.target }})
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      # **Le runner local est la machine de l'auteur.** `rust-toolchain`
+      # installe sa chaîne et en fait la chaîne par défaut : sans cette
+      # étape, il le ferait dans ~/.rustup, celui de l'auteur. RUSTUP_HOME
+      # et CARGO_HOME pointent donc dans le cache d'outils du runner.
+      - name: Keep Rust away from the author's ~/.rustup
+        if: runner.environment == 'self-hosted'
+        run: |
+          echo "RUSTUP_HOME=$RUNNER_TOOL_CACHE/rustup" >> "$GITHUB_ENV"
+          echo "CARGO_HOME=$RUNNER_TOOL_CACHE/cargo" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
           toolchain: 1.100.1
