@@ -27,7 +27,24 @@ fn chars(v: &Value, pointer: &str) -> usize {
     string(v, pointer).map(|s| s.trim().chars().count()).unwrap_or(0)
 }
 
-pub fn run(ctx: &Context, platform: Platform, limit: usize) -> Result<Outcome, Failure> {
+/// `--show-contact` : le contact en clair, **sur ton terminal seulement**.
+/// Hors terminal (CI, `| tee`), il reste masqué même demandé : le journal de
+/// CI d'un dépôt public est public.
+fn contact_line(d: &Value, show: bool) -> Option<String> {
+    if !show || !std::io::IsTerminal::is_terminal(&std::io::stdout()) {
+        return None;
+    }
+    let field = |p: &str| string(d, p).unwrap_or_default();
+    Some(format!(
+        "{} {} · {} · {}",
+        field("/attributes/contactFirstName"),
+        field("/attributes/contactLastName"),
+        field("/attributes/contactEmail"),
+        field("/attributes/contactPhone")
+    ))
+}
+
+pub fn run(ctx: &Context, platform: Platform, limit: usize, show_contact: bool) -> Result<Outcome, Failure> {
     let store = ctx.store()?;
     let app = store.app(&ctx.bundle_id()?)?;
     let c = &store.client;
@@ -123,6 +140,9 @@ pub fn run(ctx: &Context, platform: Platform, limit: usize) -> Result<Outcome, F
                         if demo { "required" } else { "no" }
                     ),
                 ));
+                if let Some(c) = contact_line(d, show_contact) {
+                    ctx.result(sub_line("contact", &c));
+                }
                 json!({ "contact_email": filled(d, "/attributes/contactEmail"), "contact_phone": filled(d, "/attributes/contactPhone"), "notes_chars": chars(d, "/attributes/notes"), "demo_account_required": demo })
             }
             None => {

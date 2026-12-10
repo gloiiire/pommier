@@ -194,6 +194,9 @@ pub struct Declaration {
     /// **Les noms viennent du serveur**, jamais d'ici : ils ne sont
     /// documentés nulle part (ni référence, ni spec OpenAPI 4.6.1).
     pub flags: BTreeMap<String, bool>,
+    /// Les attributs **non** booléens (« hors drapeaux » dans
+    /// `accessibilite.py`) — montrés en `--verbose`, jamais écrits.
+    pub others: BTreeMap<String, String>,
 }
 
 pub trait Accessibility {

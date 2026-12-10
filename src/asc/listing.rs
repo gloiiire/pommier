@@ -266,7 +266,13 @@ impl Accessibility for Asc {
                     .iter()
                     .filter_map(|(k, v)| v.as_bool().map(|b| (k.clone(), b)))
                     .collect::<BTreeMap<_, _>>();
+                let others = attributes
+                    .iter()
+                    .filter(|(k, v)| !v.is_boolean() && *k != "deviceFamily" && *k != "state")
+                    .map(|(k, v)| (k.clone(), v.as_str().map(str::to_owned).unwrap_or_else(|| v.to_string())))
+                    .collect::<BTreeMap<_, _>>();
                 Ok(Declaration {
+                    others,
                     id: require(d, "/id", &path)?,
                     device_family: string(d, "/attributes/deviceFamily").unwrap_or_else(|| "?".into()),
                     state: string(d, "/attributes/state").unwrap_or_else(|| "?".into()),

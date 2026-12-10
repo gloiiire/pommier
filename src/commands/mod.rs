@@ -58,7 +58,7 @@ impl Context {
     /// L'adaptateur App Store Connect, identifiants résolus.
     pub fn store(&self) -> Result<Asc, Failure> {
         let mut client = Client::new(self.config.credentials()?);
-        client.verbose = self.verbose && !self.json;
+        client.verbose = self.verbose;
         Ok(Asc { client })
     }
 
@@ -84,6 +84,14 @@ impl Context {
     pub fn result(&self, text: String) {
         if !self.json {
             println!("{text}");
+        }
+    }
+
+    /// Une ligne qui n'apparaît qu'en `--verbose` (sur stderr, pour ne pas
+    /// salir `--json`) : le détail que les scripts imprimaient toujours.
+    pub fn detail(&self, text: String) {
+        if self.verbose {
+            eprintln!("{text}");
         }
     }
 

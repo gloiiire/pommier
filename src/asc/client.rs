@@ -81,10 +81,19 @@ impl Client {
         for (key, value) in query {
             request = request.query(key, value);
         }
+        let started = std::time::Instant::now();
         let response = match body {
             Some(b) => request.send_json(b.clone()),
             None => request.call(),
         };
+        if self.verbose {
+            let status = match &response {
+                Ok(r) => r.status().to_string(),
+                Err(ureq::Error::Status(s, _)) => s.to_string(),
+                Err(ureq::Error::Transport(_)) => "network error".into(),
+            };
+            trace(method, path, query, &status, started.elapsed());
+        }
         match response {
             Ok(r) => read_json(r, path),
             Err(ureq::Error::Status(status, r)) => {
@@ -167,7 +176,23 @@ impl Client {
             request = request.set(name, value);
         }
         let path = "upload operation".to_owned();
-        match request.send_bytes(bytes) {
+        let started = std::time::Instant::now();
+        let response = request.send_bytes(bytes);
+        if self.verbose {
+            let status = match &response {
+                Ok(r) => r.status().to_string(),
+                Err(ureq::Error::Status(s, _)) => s.to_string(),
+                Err(ureq::Error::Transport(_)) => "network error".into(),
+            };
+            // L'adresse signée n'est pas affichée : elle porte une signature
+            // temporaire, et rien d'utile à lire.
+            eprintln!(
+                " · {method:<6} <upload URL> {} bytes  →  {status}  {} ms",
+                bytes.len(),
+                started.elapsed().as_millis()
+            );
+        }
+        match response {
             Ok(_) => Ok(()),
             Err(ureq::Error::Status(status, r)) => {
                 let raw = r.into_string().unwrap_or_default();
@@ -176,6 +201,29 @@ impl Client {
             Err(ureq::Error::Transport(t)) => Err(Error::Transport { path, cause: t.to_string() }),
         }
     }
+}
+
+/// Une ligne de `--verbose` par appel, sur **stderr** (stdout reste aux
+/// données) : `· GET v1/apps?limit=200  →  200  143 ms`.
+///
+/// Les scripts Python n'en montraient aucune ; c'est pourtant la seule vue
+/// qui dise **ce qu'on a demandé à Apple**, et dans quel ordre — ce qui a
+/// manqué à chaque débogage de l'Asset Library. Ni le jeton ni un corps n'y
+/// figurent : seulement la méthode, le chemin et ses paramètres.
+fn trace(method: &str, path: &str, query: &[(&str, &str)], status: &str, took: Duration) {
+    let mut shown = strip_host(path);
+    if let Some(q) = path.split_once('?').map(|(_, q)| q) {
+        if !q.contains("cursor=") {
+            shown = format!("{shown}?{q}");
+        } else {
+            shown.push_str("?…next page");
+        }
+    }
+    if !query.is_empty() {
+        let params: Vec<String> = query.iter().map(|(k, v)| format!("{k}={v}")).collect();
+        shown = format!("{shown}?{}", params.join("&"));
+    }
+    eprintln!(" · {method:<6} {shown}  →  {status}  {} ms", took.as_millis());
 }
 
 /// `https://api.appstoreconnect.apple.com/v1/x?cursor=…` → `v1/x` : un

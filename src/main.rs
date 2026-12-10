@@ -41,7 +41,7 @@ struct Cli {
     #[arg(short, long, global = true)]
     quiet: bool,
 
-    /// Also print token renewals
+    /// Show every call to Apple (method, path, status, time) and the details the old scripts printed
     #[arg(short, long, global = true)]
     verbose: bool,
 
@@ -142,6 +142,9 @@ enum Action {
         /// How many builds to show
         #[arg(short = 'n', long, default_value_t = 8)]
         limit: usize,
+        /// Show the review contact's name, e-mail and phone — on a terminal only, never in CI logs
+        #[arg(long)]
+        show_contact: bool,
     },
     /// Read any API path, raw JSON — GET only, like `gh api`
     Api {
@@ -403,7 +406,9 @@ fn run(cli: Cli) -> Result<Outcome, Failure> {
             commands::accessibility::run(&ctx, commands::accessibility::AccessibilityRequest { url, supports })
         }
         Some(Action::Api { path, query }) => commands::api::run(&ctx, &path, &query),
-        Some(Action::Review { platform, limit }) => commands::review::run(&ctx, platform.into(), limit),
+        Some(Action::Review { platform, limit, show_contact }) => {
+            commands::review::run(&ctx, platform.into(), limit, show_contact)
+        }
         Some(Action::Config { action }) => {
             match action.unwrap_or(ConfigAction::Show) {
                 ConfigAction::Show => config::show(&ctx.config)?,
@@ -486,6 +491,7 @@ fn help() {
     println!("{}", cmd("--app <bundle id>", "Which app (env POMMIER_APP, or config app)"));
     println!("{}", cmd("--json", "One JSON object on stdout — for scripts and CI"));
     println!("{}", cmd("-q, --quiet", "Results only, no progress"));
+    println!("{}", cmd("-v, --verbose", "Every call to Apple, timed, plus every detail"));
     println!("{}", cmd("-V, --version", "Print the version"));
     println!();
     println!("  {}", title("ENVIRONMENT (CI)"));

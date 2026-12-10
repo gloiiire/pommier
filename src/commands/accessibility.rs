@@ -129,6 +129,10 @@ fn run_with(
         // diagnostic qui ne parle qu'en cas d'écart se tait quand il a raison.
         ctx.say(line(Icon::Item, "Label", &d.device_family, &d.state, None));
         ctx.say(sub_line("flags", &d.flags.keys().cloned().collect::<Vec<_>>().join(", ")));
+        if !d.others.is_empty() {
+            let shown: Vec<String> = d.others.iter().map(|(k, v)| format!("{k}={v}")).collect();
+            ctx.detail(sub_line("others", &shown.join(", ")));
+        }
         // **Sans `--supports`, on ne touche à rien.** Calculer « aucune case
         // tenue » et publier effacerait l'étiquette publique de l'app pour
         // une commande qui ne parlait que de l'adresse.
