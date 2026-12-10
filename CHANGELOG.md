@@ -13,9 +13,12 @@ First release. Replaces the nine App Store Connect scripts of ONTBibleApp
   released version holds it, 1 if the answer is unknown.
 - `pommier assets status`: the Asset Library's images and states, and the
   editable version a placement would target.
-- `pommier assets push`: upload (deduplicated by file name), place on named
-  locales (`--locale`, default the app's primary locale, or
-  `--all-locales`), `--submit` for review, `--upload-only`, `--dry-run`.
+- `pommier assets push`: upload (deduplicated by file name, the most
+  advanced copy kept, never an archived one), place on named locales
+  (`--locale`, default the app's primary locale, or `--all-locales`),
+  `--submit` for review, `--upload-only`, `--dry-run`. **Re-runnable**: a
+  slot already holding the same image is "already placed"; a slot held by
+  another image is freed, then set.
 - `pommier login`: finds `AuthKey_*.p8` where Apple's tools and people put
   them, reads the key id from the file name, takes the issuer from the
   clipboard when it is there, checks the key with Apple, lists the apps.
@@ -27,8 +30,8 @@ First release. Replaces the nine App Store Connect scripts of ONTBibleApp
 - `pommier submit`: version reused, renamed or created per platform and
   number; screenshots counted before any write when possible; review contact
   from the store file (`$VAR` from the environment); notes and what's new
-  written only into empty fields; `--assets` joins the showcase to the same
-  submission.
+  written only into empty fields; `--asset <file name>` joins named
+  showcase images to the same submission.
 - `pommier listing push`: texts per named locale (created if missing), app
   info, content rights, category, age rating, free price, screenshots
   replaced rather than stacked.
@@ -36,6 +39,10 @@ First release. Replaces the nine App Store Connect scripts of ONTBibleApp
   on the names Apple returns, never guessed.
 - `pommier review`: beta review information, builds, versions with the build
   under review, submissions and their items — read-only.
+- `pommier api <path>`: GET any App Store Connect path, raw JSON — like
+  `gh api`, read-only.
+- `--dry-run` on `assets push`, `submit`, `beta` and `listing push`: every
+  read is real, nothing is written, and the output says exactly what would be.
 - `pommier config`: key import (verified, then copied `0600`), key id,
   issuer, app, `check` against Apple, `reset`. Every value says whether it
   comes from the environment or the config file.
@@ -47,6 +54,24 @@ First release. Replaces the nine App Store Connect scripts of ONTBibleApp
   every request.
 - Lists follow `links.next` to the end (the Python read one page of 200).
 - Apple's error responses are shown in full, `source.pointer` included.
+
+### Learned against the real API (10 December 2026, on La Bible ONT)
+- A placement slot holds one image per type: a second placement is refused
+  with `409 STATE_ERROR.ASSETS_PER_PLACEMENT_LIMIT_EXCEEDED`. The Python
+  swallowed it on every run after the first.
+- Placements are only readable per image
+  (`appAssetLibraryImages/{id}/placements`; `GET_COLLECTION` is refused), and
+  carry their localization only with `include=appStoreVersionLocalization`.
+- Review submission items carry no relationship without
+  `include=appStoreVersion,appAssetLibraryImage`: the "already submitted?"
+  check never saw anything — in the Python too.
+- A file name is not an identity: the library held eight `01.png`, some
+  `ARCHIVED`.
+- A draft must never take a number already on sale (the Python looked for a
+  draft first).
+- macOS offers no *Larger Text* accessibility flag; without `--supports`,
+  `accessibility` no longer touches the published label.
+- The ONT showcase placements of 9 December are on 1.0.10 **fr-FR**.
 - Release binaries: Linux x86_64 and ARM64 (static musl), macOS ARM64, each
   with a SHA-256 checksum and a provenance attestation; a GitHub Action
   (`gloiiire/pommier@vX`) installs a pinned one.

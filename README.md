@@ -14,7 +14,7 @@ pommier available 1.0.11      is this version number still free? (exit 3 if take
 
 pommier build wait <n>        wait until Apple has processed a build (90 min by default)
 pommier beta <n> -g Beta      attach a build to a beta group, request beta review
-pommier submit <n> -f store.json [--assets]
+pommier submit <n> -f store.json [--asset en-tete.png]
                               version, review contact, what's new, App Store review
 pommier review                beta and App Store review status (read-only)
 
@@ -24,8 +24,12 @@ pommier accessibility --url … --supports dark-interface
                               the accessibility label — only flags Apple names
 pommier assets status | push  the Asset Library: showcase images and placements
 
+pommier api <path>            GET any API path, raw JSON — like gh api
 pommier config                the API key, the issuer, the app — and where each comes from
 ```
+
+Every command that writes has `--dry-run`: all reads are real, nothing is
+written, and the output says exactly what would be.
 
 ## Why it exists
 
@@ -175,8 +179,13 @@ pommier assets push \
   placements for three images is correct, not truncated.
 - No `--locale`: the app's **primary locale**, by name, printed.
   `--all-locales` places on every localization of the editable version.
-- An image already in the library (same file name) is reused, even
-  `APPROVED` — Apple accepts a placement on it.
+- An image already in the library (same file name) is reused — the most
+  advanced copy, never an archived one — even `APPROVED`: Apple accepts a
+  placement on it.
+- **Re-runnable.** A slot holds one image per type (Apple answers
+  `409 STATE_ERROR.ASSETS_PER_PLACEMENT_LIMIT_EXCEEDED` otherwise): pommier
+  reads who holds it — the same image is "already placed", another one is
+  freed first.
 - `--upload-only` needs no editable version. `--dry-run` writes nothing.
 - A refused placement does not stop the others; the run fails at the end
   with Apple's answer **in full** under each `✗`.
