@@ -122,6 +122,16 @@ app's repository, reviewed in diffs like code. `listing push` writes them;
 - `age_rating` is passed as is, under Apple's own field names: pommier
   guesses none.
 
+## Shell completion
+
+```sh
+pommier completions zsh|bash|fish      # installed by Homebrew
+pommier completions kiro --install     # Kiro (Amazon) drop-down — done by Homebrew when Kiro is present
+```
+
+The Kiro spec is generated from the same grammar as the shell scripts, so it
+never lags behind the commands.
+
 ## Credentials
 
 An App Store Connect API key (App Manager or Admin role), from

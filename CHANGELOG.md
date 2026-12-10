@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- `pommier completions kiro`: the autocomplete spec for **Kiro** (Amazon's
+  terminal autocomplete, heir of Fig), generated from the CLI's own grammar
+  — it cannot lag behind the commands. `--install` writes it to
+  `~/.fig/autocomplete/build/pommier.js`; the Homebrew formula does so on
+  every install and upgrade when Kiro is present.
+
 ## 1.0.2 — 2026-12-10
 
 ### Added
