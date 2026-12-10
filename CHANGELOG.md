@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.0.0 — 2026-12-10
 
 First release. Replaces the nine App Store Connect scripts of ONTBibleApp
 (`.github/scripts/`, compared at commit `3b03b7f`), and serves Pinkha.
