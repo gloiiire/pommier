@@ -18,6 +18,19 @@ class Pommier < Formula
     generate_completions_from_executable(bin/"pommier", "completions")
   end
 
+  # La liste déroulante de Kiro (l'autocomplétion d'Amazon, héritière de Fig)
+  # lit `~/.fig/autocomplete/build/pommier.js`, pas les complétions de zsh.
+  # On la réécrit à chaque installation ou mise à jour, quand Kiro est là, pour
+  # qu'elle ne retarde jamais sur les commandes. Un échec n'empêche rien.
+  def post_install
+    kiro = which("kiro-cli") || File.exist?("/Applications/Kiro CLI.app")
+    return unless kiro
+
+    system bin/"pommier", "completions", "kiro", "--install"
+  rescue StandardError => e
+    opoo "Kiro spec not installed (#{e.message}) — run: pommier completions kiro --install"
+  end
+
   def caveats
     <<~EOS
       Import your App Store Connect API key, then check it:
@@ -25,6 +38,10 @@ class Pommier < Formula
         pommier config issuer <ISSUER_ID>
         pommier config app com.example.App
         pommier config check
+
+      Kiro (Amazon) autocomplete — installed automatically when Kiro is
+      present; otherwise, or to refresh it:
+        pommier completions kiro --install
     EOS
   end
 

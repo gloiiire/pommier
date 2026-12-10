@@ -124,6 +124,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "clap_complete_fig"
+version = "4.5.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d494102c8ff3951810c72baf96910b980fb065ca5d3101243e6a8dc19747c86b"
+dependencies = [
+ "clap",
+ "clap_complete",
+]
+
+[[package]]
 name = "clap_derive"
 version = "4.6.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -499,6 +509,7 @@ dependencies = [
  "base64",
  "clap",
  "clap_complete",
+ "clap_complete_fig",
  "jsonwebtoken",
  "libc",
  "md5",

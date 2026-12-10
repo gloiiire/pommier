@@ -159,8 +159,25 @@ enum Action {
         #[command(subcommand)]
         action: Option<ConfigAction>,
     },
-    /// Print a shell completion script — `pommier completions zsh`
-    Completions { shell: clap_complete::Shell },
+    /// Print a completion script — `pommier completions zsh`, or `kiro --install`
+    Completions {
+        shell: CompletionTarget,
+        /// kiro only: write the spec to ~/.fig/autocomplete/build/pommier.js
+        #[arg(long)]
+        install: bool,
+    },
+}
+
+/// Les shells de `clap_complete`, plus **Kiro** (l'autocomplétion d'Amazon,
+/// héritière de Fig), qui lit une spec JavaScript et non un script de shell.
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum CompletionTarget {
+    Bash,
+    Zsh,
+    Fish,
+    Elvish,
+    Powershell,
+    Kiro,
 }
 
 /// Les options communes aux commandes qui attendent un build.
@@ -421,7 +438,20 @@ fn run(cli: Cli) -> Result<Outcome, Failure> {
             }
             Ok(Outcome::Done)
         }
-        Some(Action::Completions { shell }) => {
+        Some(Action::Completions { shell, install }) => {
+            let shell = match shell {
+                CompletionTarget::Kiro => return commands::kiro::run(&mut Cli::command(), install, &home),
+                CompletionTarget::Bash => clap_complete::Shell::Bash,
+                CompletionTarget::Zsh => clap_complete::Shell::Zsh,
+                CompletionTarget::Fish => clap_complete::Shell::Fish,
+                CompletionTarget::Elvish => clap_complete::Shell::Elvish,
+                CompletionTarget::Powershell => clap_complete::Shell::PowerShell,
+            };
+            if install {
+                return Err(Failure::new("--install is for kiro only")
+                    .hint("for a shell, Homebrew installs the script; or: pommier completions zsh > _pommier")
+                    .code("usage"));
+            }
             clap_complete::generate(shell, &mut Cli::command(), "pommier", &mut std::io::stdout());
             Ok(Outcome::Done)
         }
@@ -486,6 +516,7 @@ fn help() {
     println!();
     println!("  {}", title("SHELL INTEGRATION"));
     println!("{}", cmd("completions", "Print a completion script — bash, zsh, fish"));
+    println!("{}", cmd("completions kiro", "The Kiro (Amazon) spec — --install puts it in place"));
     println!();
     println!("  {}", title("OPTIONS"));
     println!("{}", cmd("--app <bundle id>", "Which app (env POMMIER_APP, or config app)"));
