@@ -1,14 +1,22 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- The Kiro spec now **keeps itself up to date**: it carries the version that
+  wrote it on its first line, and pommier rewrites it on any run when it was
+  written by another version — once installed, never created unasked. The
+  formula's `post_install` could not do it: Homebrew runs it in a sandbox
+  that denies `~/.fig` ("Operation not permitted", measured on 1.0.3). It is
+  removed.
+
 ## 1.0.3 — 2026-12-10
 
 ### Added
 - `pommier completions kiro`: the autocomplete spec for **Kiro** (Amazon's
   terminal autocomplete, heir of Fig), generated from the CLI's own grammar
   — it cannot lag behind the commands. `--install` writes it to
-  `~/.fig/autocomplete/build/pommier.js` once; after that, pommier rewrites
-  it by itself whenever it was written by another version. (Homebrew cannot:
-  its `post_install` sandbox denies `~/.fig` — measured on 1.0.3.)
+  `~/.fig/autocomplete/build/pommier.js`.
 
 ## 1.0.2 — 2026-12-10
 
