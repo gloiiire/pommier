@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.0.5 — 2026-12-10
 
 ### Fixed
 - A private key given **in base64** (`ASC_PRIVATE_KEY_BASE64`) is decoded
