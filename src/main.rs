@@ -339,6 +339,11 @@ fn run(cli: Cli) -> Result<Outcome, Failure> {
         config: Config::load(Config::default_dir(&home))?,
     };
 
+    // La spec Kiro suit le binaire, s'il y en a une (voir `kiro.rs`).
+    if !matches!(cli.action, Some(Action::Completions { .. })) {
+        commands::kiro::refresh_if_stale(&mut Cli::command(), &home);
+    }
+
     match cli.action {
         // `pommier` seul est intercepté par `main` (aide) ; ce bras ne sert
         // qu'à `pommier --json` ou `pommier -q` sans commande.

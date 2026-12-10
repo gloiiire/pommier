@@ -126,7 +126,7 @@ app's repository, reviewed in diffs like code. `listing push` writes them;
 
 ```sh
 pommier completions zsh|bash|fish      # installed by Homebrew
-pommier completions kiro --install     # Kiro (Amazon) drop-down — done by Homebrew when Kiro is present
+pommier completions kiro --install     # Kiro (Amazon) drop-down — once; it then follows every upgrade
 ```
 
 The Kiro spec is generated from the same grammar as the shell scripts, so it
