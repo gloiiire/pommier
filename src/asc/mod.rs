@@ -247,12 +247,9 @@ impl AppStore for Asc {
         // Apple n'accepte qu'une soumission ouverte par plateforme, et refuse
         // la seconde sans dire que la première existe : on la reprend.
         let path = format!("v1/apps/{}/reviewSubmissions", app.id.0);
-        let open = self.client.get_all(&path, &[("limit", "200")])?.into_iter().find(|s| {
-            string(s, "/attributes/state").as_deref() == Some("READY_FOR_REVIEW")
-                && string(s, "/attributes/platform").as_deref() == Some(platform.apple_code())
-        });
-        let submission = match open {
-            Some(s) => require(&s, "/id", &path)?,
+        let all = self.client.get_all(&path, &[("limit", "200")])?;
+        let submission = match release::open_submission(&all, platform, &["READY_FOR_REVIEW"], true) {
+            Some(id) => id,
             None => {
                 let body = json!({
                     "data": {

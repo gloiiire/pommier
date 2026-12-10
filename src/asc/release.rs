@@ -51,6 +51,48 @@ fn is_tolerated_beta_refusal(e: &Error) -> bool {
     }
 }
 
+/// Quelle soumission de revue **reprendre** : Apple n'en accepte qu'une
+/// ouverte par plateforme, et en ouvrir une seconde la laisse vide, à faire
+/// échouer les suivantes.
+///
+/// **Le filtre de plateforme se trompe en silence et à l'envers** : une
+/// soumission du Mac prise pour celle de l'iPhone ne lève rien — elle fait
+/// conclure « déjà déposé » et ne dépose pas, ou dépose la version au mauvais
+/// endroit. Les deux cas rendent zéro. D'où une fonction pure, éprouvée.
+///
+/// `strict` : la plateforme doit être écrite et égale (la vitrine, comme
+/// `bibliotheque.py`). Sinon « ne pas contredire » : une soumission sans
+/// plateforme est gardée (la version, comme `soumettre.py` — si Apple
+/// cessait d'écrire le champ, « garder ce qui correspond » viderait la liste
+/// et l'on ouvrirait une soumission de plus à chaque passage).
+pub(crate) fn open_submission(
+    submissions: &[Value],
+    platform: Platform,
+    states: &[&str],
+    strict: bool,
+) -> Option<String> {
+    submissions
+        .iter()
+        .find(|s| {
+            let state_ok = string(s, "/attributes/state").is_some_and(|st| states.contains(&st.as_str()));
+            let written = string(s, "/attributes/platform");
+            let platform_ok = match written {
+                Some(p) => p == platform.apple_code(),
+                None => !strict,
+            };
+            state_ok && platform_ok
+        })
+        .and_then(|s| string(s, "/id"))
+}
+
+/// Un item de soumission porte-t-il déjà cet objet ? Ne voit rien si les
+/// items ont été lus sans `ITEM_RELATIONS` : Apple rend alors
+/// `relationships: null` (mesuré le 10 décembre 2026).
+pub(crate) fn item_holds(items: &[Value], relation: &str, id: &str) -> bool {
+    let pointer = format!("/relationships/{relation}/data/id");
+    items.iter().any(|i| string(i, &pointer).as_deref() == Some(id))
+}
+
 impl Releases for Asc {
     fn build(&self, app: &App, number: &str, platform: Platform) -> Result<Option<Build>, Error> {
         let path = "v1/builds";
@@ -273,12 +315,9 @@ impl Releases for Asc {
         // les suivantes. `UNRESOLVED_ISSUES` en est une aussi : celle qu'Apple
         // a renvoyée, où l'on redépose la version corrigée.
         let path = "v1/reviewSubmissions";
-        let open = self.client.get_all(path, &[("filter[app]", &app.id.0), ("limit", "200")])?.into_iter().find(|s| {
-            matches!(string(s, "/attributes/state").as_deref(), Some("READY_FOR_REVIEW" | "UNRESOLVED_ISSUES"))
-                && string(s, "/attributes/platform").is_none_or(|p| p == platform.apple_code())
-        });
-        let submission = match open {
-            Some(s) => require(&s, "/id", path)?,
+        let all = self.client.get_all(path, &[("filter[app]", &app.id.0), ("limit", "200")])?;
+        let submission = match open_submission(&all, platform, &["READY_FOR_REVIEW", "UNRESOLVED_ISSUES"], false) {
+            Some(id) => id,
             None => {
                 let body = json!({ "data": {
                     "type": "reviewSubmissions",
@@ -293,10 +332,7 @@ impl Releases for Asc {
             &format!("v1/reviewSubmissions/{submission}/items"),
             &[("limit", "200"), super::client::ITEM_RELATIONS],
         )?;
-        let already = items
-            .iter()
-            .any(|i| string(i, "/relationships/appStoreVersion/data/id").as_deref() == Some(version.0.as_str()));
-        if !already {
+        if !item_holds(&items, "appStoreVersion", &version.0) {
             let body = json!({ "data": {
                 "type": "reviewSubmissionItems",
                 "relationships": {
@@ -348,6 +384,77 @@ mod tests {
             }],
             raw: String::new(),
         }
+    }
+
+    fn submission(id: &str, state: &str, platform: Option<&str>) -> Value {
+        let mut attributes = serde_json::json!({ "state": state });
+        if let Some(p) = platform {
+            attributes["platform"] = serde_json::json!(p);
+        }
+        serde_json::json!({ "type": "reviewSubmissions", "id": id, "attributes": attributes })
+    }
+
+    const VERSION: &[&str] = &["READY_FOR_REVIEW", "UNRESOLVED_ISSUES"];
+    const SHOWCASE: &[&str] = &["READY_FOR_REVIEW"];
+
+    /// Le cas qui se trompe en silence : la seule soumission ouverte est
+    /// celle du Mac, et l'on soumet pour l'iPhone. Elle ne doit **jamais**
+    /// être reprise — on en ouvre une pour l'iPhone.
+    #[test]
+    fn the_other_platform_s_submission_is_never_reused() {
+        let all = [submission("mac", "READY_FOR_REVIEW", Some("MAC_OS"))];
+        assert_eq!(open_submission(&all, Platform::Ios, VERSION, false), None);
+        assert_eq!(open_submission(&all, Platform::Ios, SHOWCASE, true), None);
+        assert_eq!(open_submission(&all, Platform::MacOs, VERSION, false).as_deref(), Some("mac"));
+    }
+
+    /// L'ordre rendu par Apple ne compte pas : la bonne plateforme est
+    /// trouvée même quand l'autre vient d'abord.
+    #[test]
+    fn the_right_platform_is_found_whatever_the_order() {
+        let all = [
+            submission("mac", "READY_FOR_REVIEW", Some("MAC_OS")),
+            submission("done", "COMPLETE", Some("IOS")),
+            submission("ios", "READY_FOR_REVIEW", Some("IOS")),
+        ];
+        assert_eq!(open_submission(&all, Platform::Ios, VERSION, false).as_deref(), Some("ios"));
+    }
+
+    /// Une soumission renvoyée par Apple (`UNRESOLVED_ISSUES`) se reprend pour
+    /// y redéposer la version corrigée ; une soumission finie ou en revue, non.
+    #[test]
+    fn only_open_states_are_reused() {
+        let unresolved = [submission("u", "UNRESOLVED_ISSUES", Some("IOS"))];
+        assert_eq!(open_submission(&unresolved, Platform::Ios, VERSION, false).as_deref(), Some("u"));
+        assert_eq!(open_submission(&unresolved, Platform::Ios, SHOWCASE, true), None, "la vitrine ne la reprend pas");
+        for state in ["COMPLETE", "WAITING_FOR_REVIEW", "IN_REVIEW", "CANCELING"] {
+            let all = [submission("x", state, Some("IOS"))];
+            assert_eq!(open_submission(&all, Platform::Ios, VERSION, false), None, "{state}");
+        }
+    }
+
+    /// Sans plateforme écrite : la version « ne contredit pas » et reprend ;
+    /// la vitrine, stricte, n'ose pas.
+    #[test]
+    fn a_submission_without_platform_follows_the_rule_of_each_caller() {
+        let all = [submission("p", "READY_FOR_REVIEW", None)];
+        assert_eq!(open_submission(&all, Platform::Ios, VERSION, false).as_deref(), Some("p"));
+        assert_eq!(open_submission(&all, Platform::Ios, SHOWCASE, true), None);
+    }
+
+    /// « Déjà déposé ? » — la forme réelle mesurée le 10 décembre 2026 : sans
+    /// `include`, `relationships` est `null`, et rien n'est vu.
+    #[test]
+    fn an_item_is_seen_only_with_its_relationships() {
+        let with = [serde_json::json!({ "id": "i", "relationships": {
+            "appStoreVersion": { "data": { "type": "appStoreVersions", "id": "v1" } },
+            "appAssetLibraryImage": { "data": null }
+        }})];
+        let without = [serde_json::json!({ "id": "i", "relationships": null })];
+        assert!(item_holds(&with, "appStoreVersion", "v1"));
+        assert!(!item_holds(&with, "appStoreVersion", "v2"));
+        assert!(!item_holds(&with, "appAssetLibraryImage", "v1"));
+        assert!(!item_holds(&without, "appStoreVersion", "v1"), "sans include, aveugle — d'où ITEM_RELATIONS");
     }
 
     #[test]
