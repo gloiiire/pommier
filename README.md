@@ -66,7 +66,7 @@ closes it is an explicit decision:
 ## Install
 
 ```sh
-brew install gloiiire/pommier/pommier      # macOS, built from source
+brew install gloiiire/pommier/pommier      # macOS arm64 / Linux: the release binary, nothing to compile
 ```
 
 In GitHub Actions, a pinned, checksum-verified release binary

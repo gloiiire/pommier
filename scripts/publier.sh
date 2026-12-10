@@ -8,11 +8,12 @@
 # ## Les deux dépôts
 #
 #     gloiiire/pommier            le code      ← version dans Cargo.toml + CHANGELOG, tag signé
-#     gloiiire/homebrew-pommier   la formule   ← tag: et revision: de Formula/pommier.rb
+#     gloiiire/homebrew-pommier   la formule   ← version et empreintes de Formula/pommier.rb
 #
 # Une version publiée, c'est **les deux à la fois**, plus les binaires de la
-# release que les CI téléchargent. D'où l'ordre : le code est poussé et tagué,
-# la release construite, et seulement ensuite la formule le désigne.
+# release, que les CI ET Homebrew téléchargent. D'où l'ordre : le code est
+# poussé et tagué, la release construite, et seulement ensuite la formule
+# désigne ses binaires — elle ne compile rien, donc ne dépend pas de `rust`.
 #
 # ## Ce que le script refuse — toujours AVANT la première écriture
 #
@@ -91,7 +92,7 @@ if [ "$ESSAI" = 1 ]; then
   etape "would run fmt --check, clippy -D warnings, cargo test"
   etape "would commit, tag $TAG (signed), push main + $TAG to gloiiire/pommier"
   etape "would wait for the Release workflow (3 binaries + checksums)"
-  etape "would point Formula/pommier.rb at $TAG, commit, push gloiiire/homebrew-pommier"
+  etape "would point Formula/pommier.rb at the $TAG binaries (3 checksums), commit, push gloiiire/homebrew-pommier"
   etape "would run brew update && brew upgrade pommier, then check pommier --version"
   printf '\n  dry run — nothing was changed\n'
   exit 0
@@ -140,14 +141,26 @@ gh run watch "$RUN" --repo gloiiire/pommier --exit-status >/dev/null \
 fait "release $TAG — 3 binaries with checksums"
 
 # ── 3. La formule ────────────────────────────────────────────────────────
+# Elle installe les binaires de la release : la version dans chaque URL, et
+# l'empreinte de chaque archive, lue dans le `.sha256` que la release publie.
+EMPREINTES=$(mktemp -d)
+gh release download "$TAG" --repo gloiiire/pommier --pattern '*.sha256' --dir "$EMPREINTES" \
+  || echec "Could not download the $TAG checksums" "" "gh release view $TAG --repo gloiiire/pommier"
 cd "$TAP"
-sed -i '' \
-  -e "s/tag:      \"v[0-9.]*\"/tag:      \"$TAG\"/" \
-  -e "s/revision: \"[0-9a-f]*\"/revision: \"$REVISION\"/" \
-  Formula/pommier.rb
-grep -q "tag:      \"$TAG\"" Formula/pommier.rb && grep -q "revision: \"$REVISION\"" Formula/pommier.rb \
-  || echec "Formula/pommier.rb was not updated" "the tag: or revision: line has an unexpected shape" \
-     "edit it by hand, then commit and push homebrew-pommier"
+sed -i '' "s/${ACTUELLE//./\\.}/$VERSION/g" Formula/pommier.rb
+for cible in aarch64-apple-darwin aarch64-unknown-linux-musl x86_64-unknown-linux-musl; do
+  archive="pommier-$VERSION-$cible.tar.gz"
+  empreinte=$(awk '{print $1}' "$EMPREINTES/$archive.sha256")
+  [[ "$empreinte" =~ ^[0-9a-f]{64}$ ]] || echec "No checksum for $archive" "" "gh release view $TAG --repo gloiiire/pommier"
+  # La ligne `sha256` qui suit l'URL de cette archive, et elle seule.
+  ARCHIVE="$archive" EMPREINTE="$empreinte" perl -0pi -e \
+    's/(\Q$ENV{ARCHIVE}\E"\n\s*sha256 ")[0-9a-f]{64}/${1}$ENV{EMPREINTE}/' Formula/pommier.rb
+  grep -q "$empreinte" Formula/pommier.rb \
+    || echec "Formula/pommier.rb was not updated for $cible" "the url/sha256 pair has an unexpected shape" \
+       "edit it by hand, then commit and push homebrew-pommier"
+done
+grep -q "version \"$VERSION\"" Formula/pommier.rb \
+  || echec "Formula/pommier.rb still names another version" "" "edit it by hand"
 ruby -c Formula/pommier.rb >/dev/null
 git commit -q -S -am "pommier $TAG"
 git push -q origin main

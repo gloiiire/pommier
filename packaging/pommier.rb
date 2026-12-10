@@ -1,20 +1,42 @@
 # La formule du tap gloiiire/homebrew-pommier — ce fichier en est la source.
-# `scripts/publier.sh` met à jour `tag:` et `revision:` dans le tap.
+# `scripts/publier.sh` y met à jour la version et les trois empreintes.
+#
+# **Le binaire de la release, pas une compilation.** Jusqu'à la 1.0.4, la
+# formule compilait les sources, donc déclarait `depends_on "rust" => :build`.
+# Homebrew installait alors son propre `rust`, qui prenait `/opt/homebrew/bin`
+# devant rustup — sans aucune cible croisée. Le 10 décembre 2026, un
+# déploiement d'ONT vers Linux ARM a cassé sur `can't find crate for std` à
+# cause de lui, et `brew uninstall rust` était refusé à cause de cette ligne.
+# Les binaires que la CI construit, attestés et empreintés, sont ceux-là
+# mêmes qu'on installe ici : plus rien à compiler, plus de `rust`.
 class Pommier < Formula
   desc "App Store Connect from any terminal: versions, Asset Library, version guard"
   homepage "https://github.com/gloiiire/pommier"
-  # Le tag ET la révision : un tag git se déplace (`git tag -f`), le hash du
-  # commit non. Homebrew vérifie que l'un pointe toujours sur l'autre.
-  url "https://github.com/gloiiire/pommier.git",
-      tag:      "v1.0.3",
-      revision: "2ead7f714ccc75dc4bd848b2577a34c4a5df2bb3"
+  version "1.0.4"
   license "MIT"
-  head "https://github.com/gloiiire/pommier.git", branch: "main"
 
-  depends_on "rust" => :build
+  on_macos do
+    # La release ne construit pas de binaire Intel.
+    depends_on arch: :arm64
+    on_arm do
+      url "https://github.com/gloiiire/pommier/releases/download/v1.0.4/pommier-1.0.4-aarch64-apple-darwin.tar.gz"
+      sha256 "1e07759b039496a0d833867187830691c28d8b3ed8142c770f0060464c70944c"
+    end
+  end
+
+  on_linux do
+    on_arm do
+      url "https://github.com/gloiiire/pommier/releases/download/v1.0.4/pommier-1.0.4-aarch64-unknown-linux-musl.tar.gz"
+      sha256 "296d64ce840f8f170826ee32951e0848f63ea8c2f036250650b585fc08f6dacb"
+    end
+    on_intel do
+      url "https://github.com/gloiiire/pommier/releases/download/v1.0.4/pommier-1.0.4-x86_64-unknown-linux-musl.tar.gz"
+      sha256 "2b96fcbc5389ce1aca443b25d209533a5c8a978e07a04e6199b452368c822744"
+    end
+  end
 
   def install
-    system "cargo", "install", *std_cargo_args
+    bin.install "pommier"
     generate_completions_from_executable(bin/"pommier", "completions")
   end
 

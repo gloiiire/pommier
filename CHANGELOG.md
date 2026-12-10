@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+- The Homebrew formula installs the **release binary** instead of compiling
+  the sources: it no longer depends on Homebrew's `rust`. That `rust` used to
+  take `/opt/homebrew/bin` in front of rustup, without any cross target, and
+  `brew uninstall rust` was refused because of pommier.
+
 ## 1.0.4 — 2026-12-10
 
 ### Fixed
