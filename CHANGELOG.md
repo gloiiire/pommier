@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Fixed
+- A private key given **in base64** (`ASC_PRIVATE_KEY_BASE64`) is decoded
+  the way Python and Ruby do: characters outside the base64 alphabet are
+  ignored, padding is optional, and literal `\n` / `\r` sequences are
+  dropped. A secret written for fastlane was refused with
+  `InvalidKeyFormat` on Pinkha's CI while Apple accepts the key. The result
+  is still kept only if it decodes to a PEM (`BEGIN`), so noise never
+  becomes a key.
+
 ### Changed
 - The Homebrew formula installs the **release binary** instead of compiling
   the sources: it no longer depends on Homebrew's `rust`. That `rust` used to

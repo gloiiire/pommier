@@ -82,18 +82,46 @@ pub fn forge(c: &Credentials) -> Result<Token, Error> {
 /// Et un secret de CI porte parfois la clé **encodée en base64** (fixture
 /// Pinkha `LaCleDAPI`) : sans `BEGIN`, on tente de la décoder.
 pub fn normalize_pem(raw: &str) -> String {
-    use base64::Engine;
     let raw = raw.trim();
-    if !raw.contains("BEGIN") {
-        let compact: String = raw.split_whitespace().collect();
-        if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(compact)
-            && let Ok(text) = String::from_utf8(bytes)
-            && text.contains("BEGIN")
-        {
-            return text;
-        }
+    if !raw.contains("BEGIN")
+        && let Some(pem) = decode_base64_pem(raw)
+    {
+        return pem;
     }
     if !raw.contains('\n') && raw.contains("\\n") { raw.replace("\\n", "\n") } else { raw.to_owned() }
+}
+
+/// **Tolérant comme Python et Ruby, pas strict comme `base64 --decode`.**
+/// Le secret de Pinkha fut écrit pour fastlane, dont `Base64.decode64` ignore
+/// tout caractère hors de l'alphabet ; `base64.b64decode` aussi
+/// (`validate=False`). Un décodeur strict le refusait — `InvalidKeyFormat`
+/// sur la CI de Pinkha le 10 décembre 2026, avec une clé qu'Apple accepte.
+///
+/// La tolérance ne coûte rien : le résultat n'est retenu que s'il contient
+/// `BEGIN`, donc du bruit ne devient jamais une clé.
+///
+/// Deux lectures, dans l'ordre : celle de Python (on jette ce qui n'est pas
+/// de l'alphabet), puis la même après avoir retiré les séquences littérales
+/// `\n` et `\r` — un `\` y est du bruit, mais le `n` qui le suit est une
+/// lettre de l'alphabet, que la première lecture garderait.
+fn decode_base64_pem(raw: &str) -> Option<String> {
+    let without_escapes = raw.replace("\\n", "").replace("\\r", "");
+    [raw, without_escapes.as_str()].into_iter().find_map(|candidate| {
+        let text = String::from_utf8(lenient_base64(candidate)?).ok()?;
+        text.contains("BEGIN").then_some(text)
+    })
+}
+
+fn lenient_base64(text: &str) -> Option<Vec<u8>> {
+    use base64::Engine;
+    use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
+    // `=` n'est légitime qu'en fin de texte : on le retire partout, et le
+    // décodeur accepte alors un texte avec ou sans remplissage.
+    let alphabet_only: String = text.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '/')).collect();
+    let config = GeneralPurposeConfig::new()
+        .with_decode_padding_mode(DecodePaddingMode::Indifferent)
+        .with_decode_allow_trailing_bits(true);
+    GeneralPurpose::new(&base64::alphabet::STANDARD, config).decode(alphabet_only).ok()
 }
 
 #[cfg(test)]
@@ -143,6 +171,53 @@ pub mod tests {
         let mut c = creds();
         c.private_key = normalize_pem(&encoded);
         assert!(forge(&c).is_ok());
+    }
+
+    fn encoded_key() -> String {
+        use base64::Engine;
+        base64::engine::general_purpose::STANDARD.encode(TEST_KEY)
+    }
+
+    /// Le secret de Pinkha, fait pour fastlane : la clé en base64, avec des
+    /// caractères hors de l'alphabet. Python et Ruby les ignorent ; un
+    /// décodeur strict rendait `InvalidKeyFormat`.
+    #[test]
+    fn a_base64_key_with_stray_characters_is_decoded_like_python() {
+        let clean = encoded_key();
+        let (head, tail) = clean.split_at(clean.len() / 2);
+        let dirty = format!("{head}\r\n.\\ \t{tail}\r\n");
+        assert_eq!(normalize_pem(&dirty), TEST_KEY);
+        let mut c = creds();
+        c.private_key = normalize_pem(&dirty);
+        assert!(forge(&c).is_ok());
+    }
+
+    #[test]
+    fn a_base64_key_without_padding_is_decoded() {
+        let clean = encoded_key();
+        assert_eq!(normalize_pem(clean.trim_end_matches('=')), TEST_KEY);
+    }
+
+    /// Un `\n` littéral : le `\` est du bruit, le `n` une lettre de
+    /// l'alphabet. La lecture de Python garderait le `n` et rendrait du bruit ;
+    /// la seconde lecture retire la séquence entière.
+    #[test]
+    fn a_base64_key_split_by_literal_newlines_is_decoded() {
+        let clean = encoded_key();
+        let wrapped: Vec<String> =
+            clean.as_bytes().chunks(64).map(|c| String::from_utf8_lossy(c).into_owned()).collect();
+        assert_eq!(normalize_pem(&wrapped.join("\\n")), TEST_KEY);
+    }
+
+    /// La tolérance ne fabrique pas de clé : du texte qui ne décode pas en un
+    /// PEM est rendu tel quel, et `forge` le refuse ensuite par son nom.
+    #[test]
+    fn noise_never_becomes_a_key() {
+        assert_eq!(normalize_pem("not a key at all"), "not a key at all");
+        assert_eq!(normalize_pem("QUJDREVG.!!"), "QUJDREVG.!!", "« ABCDEF » décodé n'est pas un PEM");
+        let mut c = creds();
+        c.private_key = normalize_pem("QUJDREVG.!!");
+        assert!(matches!(forge(&c), Err(Error::Credentials(_))));
     }
 
     #[test]
