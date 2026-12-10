@@ -12,6 +12,13 @@ name: Release
 # du système, il tourne donc sur n'importe quelle distribution Linux, quelle
 # que soit sa version de glibc. Le TLS vient de rustls : pas d'OpenSSL.
 
+# **Tout est épinglé** — chaque action par l'empreinte de son commit (un tag
+# se déplace, un commit non), et Rust à 1.100.1, la version de la machine de
+# l'auteur. Une dépendance qui suit « la dernière » fait d'un tiers une cause
+# de panne que l'historique du dépôt ne peut pas expliquer : le 10 décembre
+# 2026, `sentry-cli` a renommé son binaire entre deux exécutions du même
+# commit chez ONT. Monter une version est un commit, relu comme les autres.
+
 on:
   push:
     tags: ['v*']
@@ -30,9 +37,10 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
+          toolchain: 1.100.1
           components: clippy, rustfmt
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
@@ -63,9 +71,10 @@ jobs:
             os: macos-15
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v6
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
+          toolchain: 1.100.1
           targets: ${{ matrix.target }}
       - name: musl toolchain
         if: contains(matrix.target, 'musl')
@@ -96,12 +105,12 @@ jobs:
           tar -czf "dist/$name.tar.gz" -C "target/${{ matrix.target }}/release" pommier
           (cd dist && shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256")
 
-      - uses: actions/attest-build-provenance@v2
+      - uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
         if: github.event_name == 'push'
         with:
           subject-path: dist/*.tar.gz
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ${{ matrix.target }}
           path: dist/*
@@ -111,8 +120,8 @@ jobs:
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           path: dist
           merge-multiple: true
