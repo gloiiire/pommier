@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.0.3 — 2026-12-10
 
 ### Added
 - `pommier completions kiro`: the autocomplete spec for **Kiro** (Amazon's
