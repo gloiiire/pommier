@@ -5,7 +5,7 @@
 //! dire**. Les séparer permet au domaine de rester muet sur le terminal, et
 //! à `--json` d'employer les mêmes codes stables (`no-editable-version`…).
 
-use crate::domain::{AppleDetail, Error};
+use crate::domain::{AppleDetail, Error, StateFamily, VersionState};
 use crate::ui::Failure;
 
 /// Les détails d'Apple, une ligne chacun, **sans rien couper** :
@@ -130,10 +130,24 @@ pub fn translate(e: &Error) -> Failure {
             .hint("rename them per platform, e.g. \"Beta macOS\"")
             .code("ambiguous-beta-groups"),
 
-        Error::VersionTaken { number, state } => Failure::new(format!("Version {number} is already {state}"))
-            .reason("Apple accepts no new build under an approved number")
-            .hint("raise the version number, then build again")
-            .code("version-taken"),
+        // La raison dépend de l'état : une version en revue n'est pas
+        // « approuvée », et elle se libère autrement (mesuré le 10 décembre
+        // 2026 sur ONT 1.0.10, `WAITING_FOR_REVIEW`).
+        Error::VersionTaken { number, state } => {
+            let in_review = VersionState(state.clone()).family() == StateFamily::InReview;
+            Failure::new(format!("Version {number} is already {state}"))
+                .reason(if in_review {
+                    "it is in review: no build can be attached to it until it leaves review"
+                } else {
+                    "Apple accepts no new build under an approved number"
+                })
+                .hint(if in_review {
+                    "wait for Apple's verdict, or withdraw it from review in App Store Connect"
+                } else {
+                    "raise the version number, then build again"
+                })
+                .code("version-taken")
+        }
 
         Error::NoScreenshots(platform) => Failure::new(format!("The {} listing has no screenshots", platform.label()))
             .reason("Apple would refuse the review — after the build, the signing and the upload")
@@ -174,6 +188,14 @@ impl From<Error> for Failure {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_version_in_review_is_not_called_approved() {
+        let f = translate(&Error::VersionTaken { number: "1.0.10".into(), state: "WAITING_FOR_REVIEW".into() });
+        assert!(f.reason.as_deref().is_some_and(|r| r.contains("in review")));
+        let f = translate(&Error::VersionTaken { number: "1.0.9".into(), state: "READY_FOR_SALE".into() });
+        assert!(f.reason.as_deref().is_some_and(|r| r.contains("approved")));
+    }
 
     #[test]
     fn apple_details_are_never_truncated() {

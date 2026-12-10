@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- A version **in review** refused by `submit` is no longer described as
+  "approved": the reason and the hint now say it is in review, and that it
+  can be withdrawn in App Store Connect. Found on the first real submission
+  made by pommier (La Bible ONT 1.0.10, 10 December 2026).
+
 ## 1.0.0 — 2026-12-10
 
 First release. Replaces the nine App Store Connect scripts of ONTBibleApp
