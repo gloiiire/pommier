@@ -385,6 +385,12 @@ mod tests {
         fn place(&self, _: &Placement) -> Result<(), Error> {
             unused()
         }
+        fn placements(&self, _: &ImageId) -> Result<Vec<crate::domain::showcase::ExistingPlacement>, Error> {
+            unused()
+        }
+        fn remove_placement(&self, _: &crate::domain::showcase::PlacementId) -> Result<(), Error> {
+            unused()
+        }
         fn submit(&self, _: &App, _: Platform, _: &[ImageId]) -> Result<String, Error> {
             unused()
         }

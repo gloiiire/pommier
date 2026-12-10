@@ -17,7 +17,9 @@ pub mod token;
 use serde_json::{Value, json};
 
 use crate::domain::port::AppStore;
-use crate::domain::showcase::{Image, ImageId, ImageState, LibraryId, Placement, Reservation, UploadOperation};
+use crate::domain::showcase::{
+    ExistingPlacement, Image, ImageId, ImageState, LibraryId, Placement, PlacementId, Reservation, UploadOperation,
+};
 use crate::domain::{
     App, AppId, Error, Localization, LocalizationId, Localizations, Platform, Version, VersionId, VersionState,
 };
@@ -219,6 +221,26 @@ impl AppStore for Asc {
             }
         });
         self.client.post("v1/appAssetLibraryPlacements", &body).map(drop)
+    }
+
+    fn placements(&self, image: &ImageId) -> Result<Vec<ExistingPlacement>, Error> {
+        let path = format!("v1/appAssetLibraryImages/{}/placements", image.0);
+        self.client
+            .get_all(&path, &[("include", "appStoreVersionLocalization")])?
+            .iter()
+            .map(|p| {
+                Ok(ExistingPlacement {
+                    id: PlacementId(require(p, "/id", &path)?),
+                    kind: string(p, "/attributes/placementType").unwrap_or_default(),
+                    localization: string(p, "/relationships/appStoreVersionLocalization/data/id").map(LocalizationId),
+                    state: string(p, "/attributes/state").unwrap_or_default(),
+                })
+            })
+            .collect()
+    }
+
+    fn remove_placement(&self, id: &PlacementId) -> Result<(), Error> {
+        self.client.delete(&format!("v1/appAssetLibraryPlacements/{}", id.0))
     }
 
     fn submit(&self, app: &App, platform: Platform, images: &[ImageId]) -> Result<String, Error> {

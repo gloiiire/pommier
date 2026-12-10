@@ -34,7 +34,7 @@ use serde_json::{Value, json};
 use super::{Context, Outcome};
 use crate::domain::port::AppStore;
 use crate::domain::showcase::{
-    Decision, ImageFamily, ImageId, LibraryId, Placement, PlacementKind, decide, operations_fit,
+    Decision, ImageFamily, ImageId, LibraryId, Placement, PlacementKind, decide, is_slot_taken, operations_fit,
 };
 use crate::domain::{App, Error, Locale, Localization, Platform, editable_version};
 use crate::errors::render_details;
@@ -335,16 +335,22 @@ fn push_with(ctx: &Context, store: &impl AppStore, req: &PushRequest, assets: &[
             let Some(kind) = kind else { continue };
             for loc in &localizations {
                 let placement = Placement { image: id.clone(), kind: *kind, localization: loc.id.clone() };
-                match store.place(&placement) {
-                    Ok(()) => {
-                        ctx.say(line(
-                            Icon::Success,
-                            "Placement",
-                            kind.apple_code(),
-                            "Set",
-                            Some(&format!("{} · {file_name}", loc.locale)),
-                        ));
-                        placements.push(json!({ "file": file_name, "kind": kind.apple_code(), "locale": loc.locale.code(), "ok": true }));
+                match place_idempotent(store, &present, &placement) {
+                    Ok(outcome) => {
+                        let (status, was) = match &outcome {
+                            Placed::Set => ("Set", None),
+                            Placed::AlreadyThere => ("Already placed", None),
+                            Placed::Replaced(old) => ("Replaced", Some(old.as_str())),
+                        };
+                        let detail = match was {
+                            Some(old) => format!("{} · {file_name} (was {old})", loc.locale),
+                            None => format!("{} · {file_name}", loc.locale),
+                        };
+                        ctx.say(line(Icon::Success, "Placement", kind.apple_code(), status, Some(&detail)));
+                        placements.push(json!({
+                            "file": file_name, "kind": kind.apple_code(), "locale": loc.locale.code(),
+                            "ok": true, "action": status, "replaced": was,
+                        }));
                     }
                     Err(e) => {
                         failed += 1;
@@ -409,6 +415,48 @@ fn push_with(ctx: &Context, store: &impl AppStore, req: &PushRequest, assets: &[
     Ok(Outcome::Done)
 }
 
+/// Ce qu'un placement a donné.
+#[derive(Debug, PartialEq, Eq)]
+enum Placed {
+    Set,
+    /// La même image occupait déjà la place : rien à faire. C'est ce qui rend
+    /// `push` rejouable — un deuxième passage ne doit pas échouer.
+    AlreadyThere,
+    /// Une autre image occupait la place ; son placement a été retiré.
+    Replaced(String),
+}
+
+/// Poser, et sur « place déjà prise » (`SLOT_TAKEN`), regarder qui l'occupe.
+///
+/// Apple ne lit pas la collection des placements, seulement image par image :
+/// on interroge donc les images vivantes de la bibliothèque, et l'on ne
+/// supprime que **le** placement qui occupe exactement ce type sur cette
+/// localisation.
+fn place_idempotent(
+    store: &impl AppStore,
+    present: &[crate::domain::showcase::Image],
+    p: &Placement,
+) -> Result<Placed, Error> {
+    let refusal = match store.place(p) {
+        Ok(()) => return Ok(Placed::Set),
+        Err(e) if is_slot_taken(&e) => e,
+        Err(e) => return Err(e),
+    };
+    if store.placements(&p.image)?.iter().any(|e| e.occupies(p.kind, &p.localization)) {
+        return Ok(Placed::AlreadyThere);
+    }
+    let others = present.iter().filter(|i| i.id != p.image && i.state.family().reuse_rank().is_some());
+    for image in others {
+        if let Some(old) = store.placements(&image.id)?.into_iter().find(|e| e.occupies(p.kind, &p.localization)) {
+            store.remove_placement(&old.id)?;
+            store.place(p)?;
+            return Ok(Placed::Replaced(image.file_name.clone()));
+        }
+    }
+    // Personne de visible n'occupe la place : on rend le refus d'Apple tel quel.
+    Err(refusal)
+}
+
 /// `--dry-run` : ce qui serait fait, sans rien écrire.
 fn dry_run(
     ctx: &Context,
@@ -462,6 +510,8 @@ mod tests {
         localizations: Vec<(&'static str, &'static str)>,
         images: Vec<Image>,
         refuse_placement_on: Option<&'static str>,
+        /// Les places occupées : (image, type, localisation).
+        occupied: RefCell<Vec<(String, String, String)>>,
         writes: RefCell<Vec<String>>,
     }
 
@@ -479,6 +529,7 @@ mod tests {
                 localizations: vec![("loc-en", "en-US"), ("loc-fr", "fr-FR")],
                 images: vec![],
                 refuse_placement_on: None,
+                occupied: RefCell::new(vec![]),
                 writes: RefCell::new(vec![]),
             }
         }
@@ -538,6 +589,16 @@ mod tests {
         }
         fn place(&self, p: &Placement) -> Result<(), Error> {
             self.log(format!("place {} {} {}", p.image.0, p.kind.apple_code(), p.localization.0));
+            let slot = (p.kind.apple_code().to_string(), p.localization.0.clone());
+            if self.occupied.borrow().iter().any(|(_, k, l)| (k, l) == (&slot.0, &slot.1)) {
+                return Err(Error::Apple {
+                    status: 409,
+                    method: "POST".into(),
+                    path: "v1/appAssetLibraryPlacements".into(),
+                    details: vec![],
+                    raw: crate::domain::showcase::SLOT_TAKEN.into(),
+                });
+            }
             if self.refuse_placement_on == Some(p.kind.apple_code()) {
                 return Err(Error::Apple {
                     status: 409,
@@ -547,6 +608,26 @@ mod tests {
                     raw: "refused".into(),
                 });
             }
+            self.occupied.borrow_mut().push((p.image.0.clone(), slot.0, slot.1));
+            Ok(())
+        }
+        fn placements(&self, image: &ImageId) -> Result<Vec<crate::domain::showcase::ExistingPlacement>, Error> {
+            Ok(self
+                .occupied
+                .borrow()
+                .iter()
+                .filter(|(i, _, _)| i == &image.0)
+                .map(|(i, k, l)| crate::domain::showcase::ExistingPlacement {
+                    id: crate::domain::showcase::PlacementId(format!("{i}|{k}|{l}")),
+                    kind: k.clone(),
+                    localization: Some(LocalizationId(l.clone())),
+                    state: "ACTIVE".into(),
+                })
+                .collect())
+        }
+        fn remove_placement(&self, id: &crate::domain::showcase::PlacementId) -> Result<(), Error> {
+            self.log(format!("remove {}", id.0));
+            self.occupied.borrow_mut().retain(|(i, k, l)| format!("{i}|{k}|{l}") != id.0);
             Ok(())
         }
         fn submit(&self, _: &App, _: Platform, images: &[ImageId]) -> Result<String, Error> {
@@ -658,6 +739,38 @@ mod tests {
         assert_eq!(f.code, Some("apple-refused"));
         let places = store.writes().into_iter().filter(|w| w.starts_with("place")).count();
         assert_eq!(places, 2, "le second placement est tenté malgré le premier refus");
+    }
+
+    /// Le cas réel du 10 décembre 2026 : rejouer `push` sur une vitrine déjà
+    /// posée ne doit pas échouer.
+    #[test]
+    fn pushing_twice_is_idempotent() {
+        let mut store = FakeStore::new();
+        store.images = vec![Image {
+            id: ImageId("img-old".into()),
+            file_name: "header.png".into(),
+            state: ImageState("APPROVED".into()),
+        }];
+        push(&store, request()).expect("premier passage");
+        push(&store, request()).expect("second passage : déjà posé, pas un échec");
+        assert!(!store.writes().iter().any(|w| w.starts_with("remove")), "rien à retirer : c'est la même image");
+    }
+
+    /// Une autre image occupe la place : on retire **son** placement, puis on
+    /// pose le nôtre — ce que le message d'Apple demande.
+    #[test]
+    fn a_slot_held_by_another_image_is_replaced() {
+        let mut store = FakeStore::new();
+        store.images = vec![Image {
+            id: ImageId("img-other".into()),
+            file_name: "ancien.png".into(),
+            state: ImageState("APPROVED".into()),
+        }];
+        store.occupied.borrow_mut().push(("img-other".into(), "PRODUCT_PAGE_HEADER_ASSET".into(), "loc-fr".into()));
+        push(&store, request()).expect("remplacement");
+        let w = store.writes();
+        assert!(w.contains(&"remove img-other|PRODUCT_PAGE_HEADER_ASSET|loc-fr".to_string()), "{w:?}");
+        assert!(store.occupied.borrow().iter().any(|(i, _, _)| i == "img-header.png"));
     }
 
     #[test]

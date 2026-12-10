@@ -145,6 +145,44 @@ pub struct Placement {
     pub localization: LocalizationId,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlacementId(pub String);
+
+/// Un placement déjà posé, tel qu'Apple le rend depuis l'image
+/// (`appAssetLibraryImages/{id}/placements`, avec
+/// `include=appStoreVersionLocalization` — sans, aucune relation).
+#[derive(Debug, Clone)]
+pub struct ExistingPlacement {
+    pub id: PlacementId,
+    pub kind: String,
+    pub localization: Option<LocalizationId>,
+    pub state: String,
+}
+
+impl ExistingPlacement {
+    pub fn occupies(&self, kind: PlacementKind, localization: &LocalizationId) -> bool {
+        self.kind == kind.apple_code() && self.localization.as_ref() == Some(localization) && self.state == "ACTIVE"
+    }
+}
+
+/// **Un emplacement n'accepte qu'une image par type.** Poser un deuxième
+/// en-tête sur la même localisation rend, mesuré le 10 décembre 2026 :
+///
+/// ```text
+/// 409 · This placement group allows at most 1 PRODUCT_PAGE_HEADER_ASSET
+///       placements. Delete a placement from the group, then try again.
+///       (STATE_ERROR.ASSETS_PER_PLACEMENT_LIMIT_EXCEEDED)
+/// ```
+///
+/// Poser n'est donc **pas** idempotent : la deuxième fois échoue. Le Python
+/// avalait ce refus ; pommier le reconnaît et regarde qui occupe la place.
+pub const SLOT_TAKEN: &str = "STATE_ERROR.ASSETS_PER_PLACEMENT_LIMIT_EXCEEDED";
+
+pub fn is_slot_taken(e: &super::Error) -> bool {
+    matches!(e, super::Error::Apple { status: 409, details, raw, .. }
+        if raw.contains(SLOT_TAKEN) || details.iter().any(|d| d.code == SLOT_TAKEN))
+}
+
 /// Ce qu'il faut faire d'un fichier local, face à la bibliothèque.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Decision {

@@ -57,7 +57,7 @@ pub fn translate(e: &Error) -> Failure {
                 } else {
                     render_details(details)
                 })
-                .hint("give the API key the App Manager or Admin role in App Store Connect")
+                .hint("if the reason names a role, widen the key's role (App Manager or Admin); otherwise Apple does not allow this operation")
                 .code("forbidden")
         }
 

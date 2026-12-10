@@ -9,7 +9,9 @@
 //! **Chaque méthode rend `Result<_, Error>`** : un seul canal d'échec, écrit
 //! dans la signature (voir l'en-tête de `domain/mod.rs`).
 
-use super::showcase::{Image, ImageId, LibraryId, Placement, Reservation, UploadOperation};
+use super::showcase::{
+    ExistingPlacement, Image, ImageId, LibraryId, Placement, PlacementId, Reservation, UploadOperation,
+};
 use super::{App, Error, Localizations, Platform, Version, VersionId};
 
 pub trait AppStore {
@@ -47,6 +49,12 @@ pub trait AppStore {
     fn commit(&self, image: &ImageId) -> Result<(), Error>;
 
     fn place(&self, placement: &Placement) -> Result<(), Error>;
+
+    /// Les placements d'une image — Apple ne lit pas la collection
+    /// (`GET_COLLECTION` refusé), seulement image par image.
+    fn placements(&self, image: &ImageId) -> Result<Vec<ExistingPlacement>, Error>;
+
+    fn remove_placement(&self, id: &PlacementId) -> Result<(), Error>;
 
     /// Déposer des images en revue — en reprenant la soumission ouverte s'il
     /// y en a une. Rend l'état de la soumission après envoi.
