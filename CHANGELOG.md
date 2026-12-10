@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.0.4 — 2026-12-10
 
 ### Fixed
 - The Kiro spec now **keeps itself up to date**: it carries the version that
