@@ -278,6 +278,44 @@ pub fn apple_details(raw: &str) -> Vec<AppleDetail> {
 mod tests {
     use super::*;
 
+    fn client() -> Client {
+        Client::new(Credentials {
+            key_id: "ABC123DEFG".into(),
+            issuer_id: "00000000-0000-0000-0000-000000000000".into(),
+            private_key: token::tests::TEST_KEY.into(),
+        })
+    }
+
+    /// Le correctif du `401` du 1er décembre 2026 (run 46656397690) : un
+    /// jeton qui expire dans moins de `MARGIN` est **reforgé** avant la
+    /// requête, au lieu de partir et d'être refusé.
+    #[test]
+    fn a_token_close_to_expiry_is_reforged() {
+        let c = client();
+        let stale = "stale.token.value".to_string();
+        *c.token.borrow_mut() =
+            Some(Token { value: stale.clone(), expires: SystemTime::now() + Duration::from_secs(60) });
+        let header = c.authorization().expect("autorisation");
+        assert_ne!(header, format!("Bearer {stale}"), "un jeton à une minute de sa fin ne doit pas partir");
+        assert!(header.starts_with("Bearer ey"), "un vrai JWT a été forgé");
+    }
+
+    #[test]
+    fn a_fresh_token_is_reused() {
+        let c = client();
+        let first = c.authorization().expect("premier");
+        let second = c.authorization().expect("second");
+        assert_eq!(first, second, "pas de reforge sans raison");
+    }
+
+    /// L'attente d'un build doit dépasser la vie du jeton : sinon le
+    /// renouvellement ne servirait à rien, et l'épreuve du dessus non plus.
+    #[test]
+    fn the_build_wait_outlives_the_token() {
+        let wait = Duration::from_secs(crate::commands::build::DEFAULT_WAIT_MINUTES * 60);
+        assert!(wait > token::LIFETIME, "{wait:?} ≤ {:?}", token::LIFETIME);
+    }
+
     /// La réponse du 8 décembre 2026, qui a nommé `category` mieux que la doc.
     #[test]
     fn apple_errors_keep_the_faulty_field() {

@@ -111,7 +111,14 @@ pub fn translate(e: &Error) -> Failure {
                 } else {
                     format!("still not processed after {waited_minutes} minutes")
                 })
-                .hint("check the number in the upload job; an upload rejected at processing never appears — see App Store Connect's email")
+                // La phrase de `asc.py` que le premier portage avait perdue : le
+                // numéro est daté, et relancer UN job en fabrique un autre — la
+                // cause du 1er décembre 2026 (vingt-trois minutes à attendre un
+                // build qui n'existait pas).
+                .hint(
+                    "the number is dated YYMMDD.hhmm and re-running a single job makes a new one — check it in the \
+                     upload job; an upload rejected at processing never appears (see App Store Connect's email)",
+                )
                 .code("build-not-found")
         }
 

@@ -193,7 +193,201 @@ fn run_with(
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+
     use super::*;
+    use crate::config::{Config, File};
+    use crate::domain::port::Declaration;
+    use crate::domain::showcase::{
+        ExistingPlacement, Image, ImageId, LibraryId, Placement, PlacementId, Reservation, UploadOperation,
+    };
+    use crate::domain::{App, AppId, Error, Localizations, Platform, Version, VersionId};
+
+    /// Un faux qui rend une adresse, un code HTTP et des déclarations, et
+    /// note chaque écriture.
+    struct Fake {
+        url: Option<&'static str>,
+        probe: u16,
+        declarations: Vec<Declaration>,
+        writes: RefCell<Vec<String>>,
+    }
+
+    fn unused<T>() -> Result<T, Error> {
+        Err(Error::UnreadableResponse { path: "fake".into(), cause: "unused".into() })
+    }
+
+    impl AppStore for Fake {
+        fn apps(&self) -> Result<Vec<App>, Error> {
+            unused()
+        }
+        fn app(&self, b: &str) -> Result<App, Error> {
+            Ok(App { id: AppId("app".into()), name: "T".into(), bundle_id: b.into(), primary_locale: None })
+        }
+        fn versions(&self, _: &App) -> Result<Vec<Version>, Error> {
+            unused()
+        }
+        fn localizations(&self, _: &VersionId) -> Result<Localizations, Error> {
+            unused()
+        }
+        fn library(&self, _: &App) -> Result<LibraryId, Error> {
+            unused()
+        }
+        fn images(&self, _: &LibraryId) -> Result<Vec<Image>, Error> {
+            unused()
+        }
+        fn image(&self, _: &ImageId) -> Result<Image, Error> {
+            unused()
+        }
+        fn reserve(&self, _: &LibraryId, _: &str, _: usize) -> Result<Reservation, Error> {
+            unused()
+        }
+        fn upload(&self, _: &UploadOperation, _: &[u8]) -> Result<(), Error> {
+            unused()
+        }
+        fn commit(&self, _: &ImageId) -> Result<(), Error> {
+            unused()
+        }
+        fn place(&self, _: &Placement) -> Result<(), Error> {
+            unused()
+        }
+        fn placements(&self, _: &ImageId) -> Result<Vec<ExistingPlacement>, Error> {
+            unused()
+        }
+        fn remove_placement(&self, _: &PlacementId) -> Result<(), Error> {
+            unused()
+        }
+        fn submit(&self, _: &App, _: Platform, _: &[ImageId]) -> Result<String, Error> {
+            unused()
+        }
+    }
+
+    impl Accessibility for Fake {
+        fn accessibility_url(&self, _: &App) -> Result<Option<String>, Error> {
+            Ok(self.url.map(str::to_owned))
+        }
+        fn set_accessibility_url(&self, _: &App, url: &str) -> Result<(), Error> {
+            self.writes.borrow_mut().push(format!("url {url}"));
+            Ok(())
+        }
+        fn probe(&self, _: &str) -> Result<u16, Error> {
+            self.writes.borrow_mut().push("probe".into());
+            Ok(self.probe)
+        }
+        fn declarations(&self, _: &App) -> Result<Vec<Declaration>, Error> {
+            Ok(self.declarations.clone())
+        }
+        fn publish_declaration(&self, id: &str, flags: &BTreeMap<String, bool>) -> Result<(), Error> {
+            let on: Vec<&str> = flags.iter().filter(|(_, v)| **v).map(|(k, _)| k.as_str()).collect();
+            self.writes.borrow_mut().push(format!("publish {id} {}", on.join(",")));
+            Ok(())
+        }
+    }
+
+    fn declaration(id: &str, family: &str, flags: &[(&str, bool)]) -> Declaration {
+        Declaration {
+            id: id.into(),
+            device_family: family.into(),
+            state: "PUBLISHED".into(),
+            flags: flags.iter().map(|(k, v)| ((*k).to_string(), *v)).collect(),
+            others: BTreeMap::new(),
+        }
+    }
+
+    /// Le cas réel d'ONT, 10 décembre 2026 : trois cases sur iPhone, deux sur
+    /// Mac, qui n'offre pas *Larger Text*.
+    fn ont() -> Fake {
+        Fake {
+            url: Some("https://ontbible.com/fr/accessibilite"),
+            probe: 200,
+            declarations: vec![
+                declaration(
+                    "iphone",
+                    "IPHONE",
+                    &[("supportsDarkInterface", true), ("supportsLargerText", true), ("supportsVoiceover", false)],
+                ),
+                declaration("mac", "MAC", &[("supportsDarkInterface", true), ("supportsVoiceover", false)]),
+            ],
+            writes: RefCell::new(vec![]),
+        }
+    }
+
+    fn ctx() -> Context {
+        Context {
+            app_flag: Some("com.example.App".into()),
+            json: false,
+            quiet: true,
+            verbose: false,
+            config: Config { dir: std::env::temp_dir(), file: File::default() },
+        }
+    }
+
+    fn req(url: Option<&str>, supports: &[&str]) -> AccessibilityRequest {
+        AccessibilityRequest { url: url.map(str::to_owned), supports: supports.iter().map(|s| s.to_string()).collect() }
+    }
+
+    /// **On ne publie pas une adresse qu'on n'a pas su atteindre** : un lien
+    /// mort mène exactement les gens qui vérifient si l'app leur est
+    /// utilisable — c'est pire qu'un champ vide.
+    #[test]
+    fn a_dead_url_is_never_published() {
+        let mut fake = ont();
+        fake.url = None;
+        fake.probe = 404;
+        let f = run_with(&ctx(), &fake, &req(Some("https://example.com/morte"), &[])).expect_err("adresse morte");
+        assert_eq!(f.code, Some("accessibility-incomplete"));
+        assert!(!fake.writes.borrow().iter().any(|w| w.starts_with("url ")), "{:?}", fake.writes.borrow());
+    }
+
+    #[test]
+    fn a_live_url_is_published() {
+        let mut fake = ont();
+        fake.url = None;
+        run_with(&ctx(), &fake, &req(Some("https://example.com/vivante"), &[])).expect("adresse vivante");
+        assert!(fake.writes.borrow().contains(&"url https://example.com/vivante".to_string()));
+    }
+
+    /// Déjà posée : ni sonde ni écriture.
+    #[test]
+    fn the_same_url_is_left_alone() {
+        let fake = ont();
+        run_with(&ctx(), &fake, &req(Some("https://ontbible.com/fr/accessibilite"), &[])).expect("inchangé");
+        assert!(fake.writes.borrow().is_empty(), "{:?}", fake.writes.borrow());
+    }
+
+    /// Le défaut corrigé le 10 décembre 2026 : sans `--supports`, ne jamais
+    /// publier « aucune case tenue ».
+    #[test]
+    fn without_supports_nothing_is_published() {
+        let fake = ont();
+        run_with(&ctx(), &fake, &req(None, &[])).expect("lecture seule");
+        assert!(!fake.writes.borrow().iter().any(|w| w.starts_with("publish")));
+    }
+
+    /// Ce qu'ONT déclare déjà : rien à changer, et l'absence de *Larger Text*
+    /// sur Mac n'est pas une faute.
+    #[test]
+    fn the_current_ont_label_needs_no_write() {
+        let fake = ont();
+        run_with(&ctx(), &fake, &req(None, &["dark-interface", "larger-text"])).expect("déjà juste");
+        assert!(fake.writes.borrow().is_empty(), "{:?}", fake.writes.borrow());
+    }
+
+    /// Une case que **aucune** famille ne connaît est une faute de frappe :
+    /// elle n'est pas écrite, et la commande le dit en échouant.
+    #[test]
+    fn a_flag_no_family_knows_is_a_typo() {
+        let fake = ont();
+        let f = run_with(&ctx(), &fake, &req(None, &["dark-interface", "larger-txt"])).expect_err("faute");
+        assert_eq!(f.code, Some("accessibility-incomplete"));
+    }
+
+    /// Une case retirée est **dé-déclarée** : on ne déclare que ce qu'on tient.
+    #[test]
+    fn a_flag_no_longer_held_is_withdrawn() {
+        let fake = ont();
+        run_with(&ctx(), &fake, &req(None, &["dark-interface"])).expect("retrait");
+        assert!(fake.writes.borrow().contains(&"publish iphone supportsDarkInterface".to_string()));
+    }
 
     #[test]
     fn a_flag_missing_on_one_family_is_not_a_typo() {

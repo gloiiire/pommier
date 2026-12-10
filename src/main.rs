@@ -186,7 +186,7 @@ struct WaitArgs {
     #[arg(short, long, value_enum, default_value = "ios")]
     platform: PlatformArg,
     /// Give up after this many minutes
-    #[arg(long, value_name = "MINUTES", default_value_t = 90)]
+    #[arg(long, value_name = "MINUTES", default_value_t = commands::build::DEFAULT_WAIT_MINUTES)]
     timeout: u64,
     /// The build is known to be at Apple: check once, do not wait
     #[arg(long)]

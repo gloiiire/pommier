@@ -24,6 +24,12 @@ use crate::ui::{Failure, Icon, line};
 
 const PAUSE: Duration = Duration::from_secs(30);
 
+/// L'attente par défaut d'un build. **Elle doit dépasser la vie du jeton**
+/// (vingt minutes) : c'est ce qui rend le renouvellement nécessaire, et ce
+/// qu'une épreuve vérifie — si l'attente redescendait sous le jeton, le
+/// renouvellement deviendrait inutile et l'épreuve cesserait de mesurer.
+pub const DEFAULT_WAIT_MINUTES: u64 = 90;
+
 /// Comment attendre.
 #[derive(Debug, Clone, Copy)]
 pub struct Wait {
@@ -77,4 +83,133 @@ pub fn run(ctx: &Context, number: &str, platform: Platform, wait: Wait) -> Resul
         &json!({ "id": build.id.0, "number": build.number, "state": build.state, "platform": platform.apple_code() }),
     );
     Ok(Outcome::Done)
+}
+
+#[cfg(test)]
+mod tests {
+    //! `wait_for_build` contre un faux qui rend des états de build et note
+    //! la plateforme demandée.
+
+    use std::cell::RefCell;
+    use std::time::Instant;
+
+    use super::*;
+    use crate::config::{Config, File};
+    use crate::domain::port::{LocalizedVersion, ReviewContact, ReviewDetail};
+    use crate::domain::release::{BetaGroup, BetaGroupId, BuildId};
+    use crate::domain::showcase::ImageId;
+    use crate::domain::{AppId, Locale, LocalizationId, VersionId};
+
+    struct Fake {
+        state: Option<&'static str>,
+        asked: RefCell<Vec<Platform>>,
+    }
+
+    fn unused<T>() -> Result<T, Error> {
+        Err(Error::UnreadableResponse { path: "fake".into(), cause: "unused".into() })
+    }
+
+    impl Releases for Fake {
+        fn build(&self, _: &App, number: &str, platform: Platform) -> Result<Option<Build>, Error> {
+            self.asked.borrow_mut().push(platform);
+            Ok(self.state.map(|s| Build {
+                id: BuildId("b".into()),
+                number: number.into(),
+                state: s.into(),
+                processing: Processing::from_apple(s),
+            }))
+        }
+        fn build_version_string(&self, _: &BuildId) -> Result<String, Error> {
+            unused()
+        }
+        fn beta_groups(&self, _: &App) -> Result<Vec<BetaGroup>, Error> {
+            unused()
+        }
+        fn set_beta_notes(&self, _: &BuildId, _: &Locale, _: &str) -> Result<usize, Error> {
+            unused()
+        }
+        fn add_to_beta_group(&self, _: &BetaGroupId, _: &BuildId) -> Result<(), Error> {
+            unused()
+        }
+        fn beta_review_state(&self, _: &BuildId) -> Result<Option<String>, Error> {
+            unused()
+        }
+        fn request_beta_review(&self, _: &BuildId) -> Result<Option<String>, Error> {
+            unused()
+        }
+        fn create_version(&self, _: &App, _: Platform, _: &str) -> Result<VersionId, Error> {
+            unused()
+        }
+        fn rename_version(&self, _: &VersionId, _: &str) -> Result<(), Error> {
+            unused()
+        }
+        fn review_detail(&self, _: &VersionId) -> Result<Option<ReviewDetail>, Error> {
+            unused()
+        }
+        fn save_review_detail(&self, _: &VersionId, _: Option<&str>, _: &ReviewContact) -> Result<(), Error> {
+            unused()
+        }
+        fn attach_build(&self, _: &VersionId, _: &BuildId) -> Result<(), Error> {
+            unused()
+        }
+        fn localized_versions(&self, _: &VersionId) -> Result<Vec<LocalizedVersion>, Error> {
+            unused()
+        }
+        fn set_whats_new(&self, _: &LocalizationId, _: &str) -> Result<(), Error> {
+            unused()
+        }
+        fn screenshot_count(&self, _: &VersionId) -> Option<usize> {
+            None
+        }
+        fn submit_version(&self, _: &App, _: Platform, _: &VersionId, _: &[ImageId]) -> Result<String, Error> {
+            unused()
+        }
+    }
+
+    fn ctx() -> Context {
+        Context {
+            app_flag: None,
+            json: false,
+            quiet: true,
+            verbose: false,
+            config: Config { dir: std::env::temp_dir(), file: File::default() },
+        }
+    }
+
+    fn app() -> App {
+        App { id: AppId("app".into()), name: "T".into(), bundle_id: "com.example.App".into(), primary_locale: None }
+    }
+
+    const NAMED: Wait = Wait { minutes: DEFAULT_WAIT_MINUTES, named: true };
+
+    #[test]
+    fn a_valid_build_returns_at_once_for_the_asked_platform() {
+        let fake = Fake { state: Some("VALID"), asked: RefCell::new(vec![]) };
+        let b = wait_for_build(&ctx(), &fake, &app(), "261210.0900", Platform::MacOs, NAMED).expect("valide");
+        assert_eq!(b.number, "261210.0900");
+        // La famille du défaut du 31 août : on attend LE build de cette
+        // plateforme, jamais celui de l'autre sous le même numéro daté.
+        assert_eq!(*fake.asked.borrow(), [Platform::MacOs]);
+    }
+
+    /// Un build nommé à la main absent : une seule question, et **pas de
+    /// pause après le dernier tour** — c'est la durée qui avait trahi le
+    /// défaut (soixante secondes pour constater une absence immédiate).
+    #[test]
+    fn a_named_build_that_is_absent_fails_at_once() {
+        let fake = Fake { state: None, asked: RefCell::new(vec![]) };
+        let started = Instant::now();
+        let f = wait_for_build(&ctx(), &fake, &app(), "999999.0000", Platform::Ios, NAMED).expect_err("absent");
+        assert_eq!(f.code, Some("build-not-found"));
+        assert_eq!(fake.asked.borrow().len(), 1, "un seul tour");
+        assert!(started.elapsed() < Duration::from_secs(5), "aucune pause de 30 s");
+        assert!(f.reason.as_deref().is_some_and(|r| r.contains("named by hand")));
+    }
+
+    #[test]
+    fn a_build_rejected_by_apple_stops_the_wait() {
+        let fake = Fake { state: Some("INVALID"), asked: RefCell::new(vec![]) };
+        let f = wait_for_build(&ctx(), &fake, &app(), "1", Platform::Ios, NAMED).expect_err("refusé");
+        assert_eq!(f.code, Some("build-failed"));
+    }
 }

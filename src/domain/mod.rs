@@ -464,6 +464,48 @@ mod tests {
         assert!(taken_by(&vs, Platform::MacOs, "1.0.7").is_some());
     }
 
+    /// La table de `version_libre.py`, état par état. **Bloquent** les états à
+    /// partir de l'approbation (le numéro est acquis au public) ; **laissent
+    /// passer** ceux où la version se retravaille encore — y refuser un
+    /// téléversement empêcherait exactement la correction qu'un rejet appelle.
+    #[test]
+    fn every_version_state_blocks_or_passes_as_version_libre_did() {
+        let blocking = [
+            "ACCEPTED",
+            "PENDING_APPLE_RELEASE",
+            "PENDING_DEVELOPER_RELEASE",
+            "PROCESSING_FOR_APP_STORE",
+            "PROCESSING_FOR_DISTRIBUTION",
+            "READY_FOR_SALE",
+            "READY_FOR_DISTRIBUTION",
+            "REPLACED_WITH_NEW_VERSION",
+        ];
+        let passing = [
+            "PREPARE_FOR_SUBMISSION",
+            "DEVELOPER_REJECTED",
+            "REJECTED",
+            "METADATA_REJECTED",
+            "INVALID_BINARY",
+            "WAITING_FOR_REVIEW",
+            "IN_REVIEW",
+            "READY_FOR_REVIEW",
+            "WAITING_FOR_EXPORT_COMPLIANCE",
+        ];
+        for state in blocking {
+            let vs = [version("1.0.5", Platform::Ios, state, "a")];
+            assert!(taken_by(&vs, Platform::Ios, "1.0.5").is_some(), "{state} doit bloquer");
+        }
+        for state in passing {
+            let vs = [version("1.0.5", Platform::Ios, state, "a")];
+            assert!(taken_by(&vs, Platform::Ios, "1.0.5").is_none(), "{state} doit laisser passer");
+        }
+        // Un état qu'Apple ajouterait demain ne bloque pas : `version_libre.py`
+        // ne bloquait que sur une liste fermée, et une panne de connaissance
+        // ne doit pas arrêter une livraison.
+        let unknown = [version("1.0.5", Platform::Ios, "SOMETHING_NEW", "a")];
+        assert!(taken_by(&unknown, Platform::Ios, "1.0.5").is_none());
+    }
+
     #[test]
     fn newest_first_sorts_by_creation_not_by_apple_order() {
         let mut vs = vec![
