@@ -124,7 +124,17 @@ jobs:
           awk -v v="$v" '$0 ~ "^## "v" " {on=1; next} /^## / && on {exit} on' CHANGELOG.md > notes.md
           test -s notes.md
 
+      # **Brouillon d'abord, publication ensuite.** Le dépôt a les releases
+      # immuables (activées le 10 décembre 2026) : une fois publiée, une
+      # release n'accepte plus aucun fichier, et personne ne peut en
+      # remplacer un. Les six fichiers montent donc pendant le brouillon,
+      # puis la publication la scelle — et l'on vérifie qu'elle l'est.
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" dist/* --title "pommier $GITHUB_REF_NAME" --notes-file notes.md
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* --draft --title "pommier $GITHUB_REF_NAME" --notes-file notes.md
+          gh release edit "$GITHUB_REF_NAME" --draft=false
+          immutable=$(gh release view "$GITHUB_REF_NAME" --json isImmutable --jq .isImmutable)
+          echo "immutable: $immutable"
+          [ "$immutable" = true ] || echo "::warning::release $GITHUB_REF_NAME is not immutable — check the repository setting"
