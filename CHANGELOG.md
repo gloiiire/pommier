@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- `--verbose` shows **every call to Apple** — method, path, status, time —
+  on stderr (so `--json` stays clean), plus the details the old scripts
+  printed: an accessibility declaration's non-boolean attributes (on Mac,
+  `supportsLargerText` is `null`, not absent).
+- `review --show-contact`: the review contact's name, e-mail and phone, **on
+  a terminal only** — never in a CI log, even when asked.
+
 ## 1.0.1 — 2026-12-10
 
 ### Fixed
