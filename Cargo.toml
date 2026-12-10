@@ -1,6 +1,6 @@
 [package]
 name = "pommier"
-version = "1.0.1"
+version = "1.0.2"
 edition = "2024"
 description = "Parler a l'API App Store Connect depuis n'importe quel terminal — versions, vitrine, Asset Library"
 license = "MIT"

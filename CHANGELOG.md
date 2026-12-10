@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.0.2 — 2026-12-10
 
 ### Added
 - `--verbose` shows **every call to Apple** — method, path, status, time —
