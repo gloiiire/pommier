@@ -205,6 +205,30 @@ impl Events for Asc {
         let response = self.client.patch(&format!("v1/reviewSubmissions/{submission}"), &body)?;
         Ok(string(&response, "/data/attributes/state").unwrap_or_else(|| "SUBMITTED".into()))
     }
+
+    fn withdraw_event(&self, app: &App, event: &EventId) -> Result<bool, Error> {
+        let path = "v1/reviewSubmissions";
+        let open = self.client.get_all(
+            path,
+            &[("filter[app]", &app.id.0), ("filter[state]", "READY_FOR_REVIEW,UNRESOLVED_ISSUES"), ("limit", "200")],
+        )?;
+        let mut withdrawn = false;
+        for submission in open.iter().filter_map(|s| string(s, "/id")) {
+            let items = self.client.get_all(
+                &format!("v1/reviewSubmissions/{submission}/items"),
+                &[("limit", "200"), client::ITEM_RELATIONS],
+            )?;
+            for item in items.iter().filter(|i| item_holds(std::slice::from_ref(i), "appEvent", &event.0)) {
+                self.client.delete(&format!("v1/reviewSubmissionItems/{}", require(item, "/id", path)?))?;
+                withdrawn = true;
+            }
+        }
+        Ok(withdrawn)
+    }
+
+    fn delete_event(&self, event: &EventId) -> Result<(), Error> {
+        self.client.delete(&format!("v1/appEvents/{}", event.0))
+    }
 }
 
 #[cfg(test)]

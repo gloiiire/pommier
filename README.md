@@ -168,6 +168,9 @@ pommier submit 261210.0900 -f store.json             # sends both together
 
 Apple accepts one open review submission per platform: the event is
 dropped into it and waits for the version. `--submit` sends it alone. The
+`--no-review` prepares the event and touches no submission, and
+`pommier event delete -f event.json --version 1.2.0` removes an event that
+is still editable — never one that left for review. The
 event is found again by its reference name, so a second run updates the
 draft instead of creating another; one already in review is left as it is.
 

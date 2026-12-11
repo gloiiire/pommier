@@ -235,4 +235,8 @@ pub trait Events {
     /// ouvre une) — celle que la version rejoindra, puisqu'Apple n'en accepte
     /// qu'une. `send` : l'envoyer aussitôt. Rend l'état de la soumission.
     fn queue_event(&self, app: &App, platform: Platform, event: &EventId, send: bool) -> Result<String, Error>;
+    /// Retire l'événement de la soumission ouverte qui le porte. `Ok(false)` :
+    /// aucune ne le portait.
+    fn withdraw_event(&self, app: &App, event: &EventId) -> Result<bool, Error>;
+    fn delete_event(&self, event: &EventId) -> Result<(), Error>;
 }
