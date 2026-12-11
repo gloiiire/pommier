@@ -16,6 +16,9 @@
   review submission, and `pommier event delete` removes an event that is
   still editable (withdrawn from the open submission first). An event in
   review, approved or published is never deleted.
+- An Apple refusal now prints its **associated errors**
+  (`meta.associatedErrors`): "This resource cannot be reviewed, please check
+  associated errors" used to stop there, without naming the missing field.
 - By default an event only goes out on `x.y.0` versions: Apple keeps the
   "Major Update" badge for notable updates. A patch release prints
   `Skipped` and exits 0; `"when": "always"` in the file overrides it.

@@ -150,6 +150,7 @@ fn run_with(
         deep_link: file.deep_link.clone(),
         purpose: file.purpose.clone(),
         priority: file.priority.clone(),
+        purchase_requirement: file.purchase_requirement.clone(),
         primary_locale: file.primary_locale.clone(),
         territories,
         start: start.midnight_utc(),

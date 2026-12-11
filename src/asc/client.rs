@@ -254,24 +254,39 @@ pub fn apple_details(raw: &str) -> Vec<AppleDetail> {
         return Vec::new();
     };
     let text = |e: &Value, key: &str| e.get(key).and_then(Value::as_str).unwrap_or_default().to_owned();
-    v.get("errors")
-        .and_then(Value::as_array)
-        .map(|errors| {
-            errors
-                .iter()
-                .map(|e| AppleDetail {
-                    code: text(e, "code"),
-                    title: text(e, "title"),
-                    detail: text(e, "detail"),
-                    field: e
-                        .pointer("/source/pointer")
-                        .or_else(|| e.pointer("/source/parameter"))
-                        .and_then(Value::as_str)
-                        .map(str::to_owned),
-                })
-                .collect()
-        })
-        .unwrap_or_default()
+    let Some(errors) = v.get("errors").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut details = Vec::new();
+    for e in errors {
+        details.push(AppleDetail {
+            code: text(e, "code"),
+            title: text(e, "title"),
+            detail: text(e, "detail"),
+            field: e
+                .pointer("/source/pointer")
+                .or_else(|| e.pointer("/source/parameter"))
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+        });
+        // **Les erreurs associées sont la vraie réponse.** « This resource
+        // cannot be reviewed, please check associated errors » ne dit rien :
+        // le champ manquant est dans `meta.associatedErrors`, rangé par
+        // ressource. Le 11 décembre 2026, un événement refusé en revue ne
+        // disait pas pourquoi, faute de les lire.
+        let associated = e.pointer("/meta/associatedErrors").and_then(Value::as_object);
+        for (resource, list) in associated.into_iter().flatten() {
+            for a in list.as_array().into_iter().flatten() {
+                details.push(AppleDetail {
+                    code: text(a, "code"),
+                    title: text(a, "title"),
+                    detail: text(a, "detail"),
+                    field: Some(resource.clone()),
+                });
+            }
+        }
+    }
+    details
 }
 
 #[cfg(test)]
@@ -337,6 +352,22 @@ mod tests {
     #[test]
     fn a_non_json_body_yields_no_details() {
         assert!(apple_details("<html>502</html>").is_empty());
+    }
+
+    /// La forme mesurée le 11 décembre 2026 : l'erreur de tête ne dit rien,
+    /// la cause est dans `meta.associatedErrors`, rangée par ressource.
+    #[test]
+    fn associated_errors_follow_the_error_that_points_at_them() {
+        let raw = r#"{"errors":[{"code":"STATE_ERROR.ENTITY_STATE_INVALID","title":"not in valid state",
+            "detail":"This resource cannot be reviewed, please check associated errors to see why.",
+            "meta":{"associatedErrors":{"/v1/appEvents/42":[
+                {"code":"ENTITY_ERROR.ATTRIBUTE.REQUIRED","title":"missing","detail":"You must provide a value for the attribute 'purpose'"}
+            ]}}}]}"#;
+        let d = apple_details(raw);
+        assert_eq!(d.len(), 2);
+        assert_eq!(d[0].code, "STATE_ERROR.ENTITY_STATE_INVALID");
+        assert_eq!(d[1].field.as_deref(), Some("/v1/appEvents/42"));
+        assert!(d[1].detail.contains("'purpose'"));
     }
 
     #[test]

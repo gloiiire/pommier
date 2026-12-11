@@ -9,6 +9,7 @@
 //!   "deep_link": "myapp://whats-new",
 //!   "purpose": "APPROPRIATE_FOR_ALL_USERS",
 //!   "priority": "NORMAL",
+//!   "purchase_requirement": "NO_COST_ASSOCIATED",
 //!   "primary_locale": "fr-FR",
 //!   "starts_in_days": 3,
 //!   "duration_days": 14,
@@ -59,8 +60,13 @@ pub struct EventFile {
     #[serde(default)]
     pub when: Cadence,
     pub deep_link: Option<String>,
-    pub purpose: Option<String>,
-    pub priority: Option<String>,
+    #[serde(default = "default_purpose")]
+    pub purpose: String,
+    #[serde(default = "default_priority")]
+    pub priority: String,
+    /// L'événement demande-t-il un achat ? Apple l'exige avant la revue.
+    #[serde(default = "default_purchase_requirement")]
+    pub purchase_requirement: String,
     pub primary_locale: Option<String>,
     /// Le délai entre le passage de la commande et le début de l'événement :
     /// la revue d'Apple doit tenir dedans.
@@ -79,6 +85,18 @@ fn default_reference_name() -> String {
 }
 fn default_badge() -> String {
     "MAJOR_UPDATE".into()
+}
+// **Trois champs qu'Apple laisse créer vides, puis exige en revue** : sans
+// eux l'événement reste `DRAFT` et le dépôt en soumission est refusé par un
+// 409 (mesuré le 11 décembre 2026). Ils ont donc une valeur par défaut.
+fn default_purpose() -> String {
+    "APPROPRIATE_FOR_ALL_USERS".into()
+}
+fn default_priority() -> String {
+    "NORMAL".into()
+}
+fn default_purchase_requirement() -> String {
+    "NO_COST_ASSOCIATED".into()
 }
 fn default_starts_in_days() -> u32 {
     3
@@ -231,8 +249,9 @@ pub struct EventSettings {
     pub reference_name: String,
     pub badge: String,
     pub deep_link: Option<String>,
-    pub purpose: Option<String>,
-    pub priority: Option<String>,
+    pub purpose: String,
+    pub priority: String,
+    pub purchase_requirement: String,
     pub primary_locale: Option<String>,
     pub territories: Vec<String>,
     /// Le début et la fin, en date-heure UTC (`2026-12-14T00:00:00Z`).
@@ -445,6 +464,11 @@ mod tests {
         assert_eq!(file.locales["fr-FR"].name, "Version 1.2.0");
         assert_eq!(file.locales["fr-FR"].long_description, "Ce que la 1.2.0 apporte");
         assert_eq!((file.starts_in_days, file.duration_days), (3, 14));
+        assert_eq!(
+            (file.purpose.as_str(), file.priority.as_str(), file.purchase_requirement.as_str()),
+            ("APPROPRIATE_FOR_ALL_USERS", "NORMAL", "NO_COST_ASSOCIATED"),
+            "sans eux Apple refuse la revue"
+        );
     }
 
     /// La limite se mesure **après** le remplacement de `{version}` : c'est

@@ -159,6 +159,7 @@ Only `locales` is required; `{version}` is replaced by `--version`.
 | `when` | `minor` (default): `x.y.0` only · `always`: every version |
 | dates | starts today + `starts_in_days` (or `--start 2026-12-14`), lasts `duration_days` (31 at most) |
 | `territories` | omitted: every territory |
+| `purpose`, `priority`, `purchase_requirement` | Apple demands them before review; default `APPROPRIATE_FOR_ALL_USERS`, `NORMAL`, `NO_COST_ASSOCIATED` |
 
 ```sh
 pommier event push -f event.json --version 1.2.0 --dry-run
