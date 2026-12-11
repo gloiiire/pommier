@@ -12,6 +12,7 @@ pub mod available;
 pub mod beta;
 pub mod build;
 pub mod check;
+pub mod event;
 pub mod kiro;
 pub mod listing;
 pub mod login;

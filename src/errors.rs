@@ -166,6 +166,11 @@ pub fn translate(e: &Error) -> Failure {
             .hint("see the format in pommier listing push -h")
             .code("invalid-store-file"),
 
+        Error::InvalidEventFile(why) => Failure::new("The event file is not valid")
+            .reason(why.clone())
+            .hint("see the format in pommier event push -h")
+            .code("invalid-event-file"),
+
         Error::TextTooLong(lines) => Failure::new("Some texts are longer than Apple allows")
             .reason(lines.join("\n"))
             .hint("Apple would refuse them with a 409 that names neither the field nor the limit")

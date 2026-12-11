@@ -43,7 +43,7 @@ impl Asc {
     }
 
     /// La localisation de cette langue parmi celles de `parent`, ou `None`.
-    fn localization_id(&self, list_path: &str, locale: &Locale) -> Result<Option<String>, Error> {
+    pub(super) fn localization_id(&self, list_path: &str, locale: &Locale) -> Result<Option<String>, Error> {
         Ok(self
             .client
             .get_all(list_path, &[("limit", "200")])?

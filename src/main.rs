@@ -126,6 +126,11 @@ enum Action {
         #[command(subcommand)]
         action: ListingAction,
     },
+    /// In-app event of a release: the "Major Update" card in App Store search
+    Event {
+        #[command(subcommand)]
+        action: EventAction,
+    },
     /// Accessibility label and URL — only flags Apple names, never guessed
     Accessibility {
         /// Public accessibility page; set only if it answers 200
@@ -227,6 +232,56 @@ enum ListingAction {
         /// Locale that receives the screenshots [default: the app's primary locale]
         #[arg(long, value_name = "CODE")]
         screenshots_locale: Option<String>,
+        /// Read everything, say what would be written, write nothing
+        #[arg(long)]
+        dry_run: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum EventAction {
+    /// Create or update the event of a version from an event file
+    #[command(after_help = "\
+The event file (JSON) — only `locales` is required, {version} is replaced:
+
+  {
+    \"reference_name\": \"Major update {version}\",
+    \"badge\": \"MAJOR_UPDATE\",
+    \"when\": \"minor\",                 minor: x.y.0 only · always: every version
+    \"deep_link\": \"myapp://whats-new\",
+    \"primary_locale\": \"fr-FR\",
+    \"starts_in_days\": 3,
+    \"duration_days\": 14,              31 at most
+    \"territories\": [\"FRA\"],           omitted: every territory
+    \"locales\": {
+      \"fr-FR\": {
+        \"name\": \"Version {version}\",        30 characters
+        \"short_description\": \"…\",           50
+        \"long_description\": \"…\",            120
+        \"card\": \"event/card.png\",           1920×1080
+        \"details\": \"event/details.png\"      1080×1920
+      }
+    }
+  }
+
+The event is found again by its reference name: running twice never
+creates two. Without --submit it waits in the open submission, and
+`pommier submit` sends it with the version.")]
+    Push {
+        /// The event file (JSON)
+        #[arg(short, long, value_name = "FILE")]
+        file: PathBuf,
+        /// The version the event announces, e.g. 1.2.0
+        #[arg(long, value_name = "NUMBER")]
+        version: String,
+        #[arg(short, long, value_enum, default_value = "ios")]
+        platform: PlatformArg,
+        /// First day of the event [default: today + starts_in_days]
+        #[arg(long, value_name = "YYYY-MM-DD")]
+        start: Option<String>,
+        /// Send the review submission now instead of waiting for the version
+        #[arg(long)]
+        submit: bool,
         /// Read everything, say what would be written, write nothing
         #[arg(long)]
         dry_run: bool,
@@ -424,6 +479,12 @@ fn run(cli: Cli) -> Result<Outcome, Failure> {
                 dry_run,
             },
         ),
+        Some(Action::Event { action: EventAction::Push { file, version, platform, start, submit, dry_run } }) => {
+            commands::event::run(
+                &ctx,
+                commands::event::EventRequest { file, version, platform: platform.into(), start, submit, dry_run },
+            )
+        }
         Some(Action::Accessibility { url, supports }) => {
             commands::accessibility::run(&ctx, commands::accessibility::AccessibilityRequest { url, supports })
         }
@@ -503,6 +564,7 @@ fn help() {
     println!("  {}", title("PRODUCT PAGE"));
     println!("{}", cmd("listing push", "Texts, app info, rights, screenshots — from a file"));
     println!("{}", cmd("accessibility", "Accessibility label and URL"));
+    println!("{}", cmd("event push", "In-app event of a release — from a file"));
     println!();
     println!("  {}", title("ASSET LIBRARY"));
     println!("{}", cmd("assets status", "Images, states, and where a placement would go"));

@@ -34,6 +34,7 @@
 //! > Invariant : **on désigne par nom, jamais par rang ; un nom absent est
 //! > une erreur, jamais un repli.**
 
+pub mod event;
 pub mod listing;
 pub mod port;
 pub mod release;
@@ -368,6 +369,7 @@ pub enum Error {
     NoScreenshots(Platform),
     // ── La fiche
     InvalidStoreFile(String),
+    InvalidEventFile(String),
     TextTooLong(Vec<String>),
     MissingEnv(String),
     WhatsNewMissing {

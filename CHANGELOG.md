@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- `pommier event push -f event.json --version 1.2.0` — the **in-app event**
+  of a release: the "Major Update" card in App Store search. From an event
+  file in the app's repository, it creates the event (or finds it again by
+  its reference name, so running twice never creates two), writes the texts
+  on named locales, uploads the card (1920×1080) and the details page
+  (1080×1920) only when they changed, and drops the event into the open
+  review submission. `pommier submit` then sends it with the version;
+  `--submit` sends it alone. Text lengths (30 / 50 / 120) and PNG sizes are
+  checked before any request.
+- By default an event only goes out on `x.y.0` versions: Apple keeps the
+  "Major Update" badge for notable updates. A patch release prints
+  `Skipped` and exits 0; `"when": "always"` in the file overrides it.
+
 ## 1.0.5 — 2026-12-10
 
 ### Fixed

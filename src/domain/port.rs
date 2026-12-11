@@ -207,3 +207,32 @@ pub trait Accessibility {
     fn declarations(&self, app: &App) -> Result<Vec<Declaration>, Error>;
     fn publish_declaration(&self, id: &str, flags: &BTreeMap<String, bool>) -> Result<(), Error>;
 }
+
+// ── Les événements in-app ────────────────────────────────────────────────
+
+use super::event::{AssetKind, Event, EventId, EventImage, EventSettings, EventTexts};
+
+pub trait Events {
+    /// Tous les événements de l'app, pages suivies. Ordre non garanti.
+    fn events(&self, app: &App) -> Result<Vec<Event>, Error>;
+    /// Les codes de tous les territoires d'Apple (`FRA`, `USA`…).
+    fn territories(&self) -> Result<Vec<String>, Error>;
+    fn create_event(&self, app: &App, settings: &EventSettings) -> Result<EventId, Error>;
+    fn update_event(&self, event: &EventId, settings: &EventSettings) -> Result<(), Error>;
+    /// Écrit les textes dans cette langue — en créant la localisation si
+    /// l'événement ne l'a pas encore.
+    fn write_event_texts(&self, event: &EventId, locale: &Locale, texts: &EventTexts) -> Result<LocalizationId, Error>;
+    fn event_images(&self, localization: &LocalizationId) -> Result<Vec<EventImage>, Error>;
+    fn remove_event_image(&self, id: &str) -> Result<(), Error>;
+    fn upload_event_image(
+        &self,
+        localization: &LocalizationId,
+        kind: AssetKind,
+        file_name: &str,
+        bytes: &[u8],
+    ) -> Result<(), Error>;
+    /// Dépose l'événement dans la soumission ouverte de la plateforme (ou en
+    /// ouvre une) — celle que la version rejoindra, puisqu'Apple n'en accepte
+    /// qu'une. `send` : l'envoyer aussitôt. Rend l'état de la soumission.
+    fn queue_event(&self, app: &App, platform: Platform, event: &EventId, send: bool) -> Result<String, Error>;
+}
