@@ -6,7 +6,10 @@
 //! | l'événement | créé, ou retrouvé par son nom de référence |
 //! | les textes | par langue nommée |
 //! | les visuels | carte 16:9 et page 9:16, renvoyés seulement s'ils ont changé |
-//! | la revue | déposé dans la soumission ouverte ; `--submit` l'envoie |
+//! | la revue | déposé dans la soumission ouverte ; `--submit` l'envoie, `--no-review` n'y touche pas |
+//!
+//! `pommier event delete` retire un événement **encore modifiable** — de la
+//! soumission ouverte d'abord, puis d'App Store Connect.
 //!
 //! **Sans `--submit`, l'événement attend la version.** Apple n'accepte
 //! qu'une soumission ouverte par plateforme : l'événement s'y dépose, et
@@ -33,6 +36,8 @@ pub struct EventRequest {
     /// `starts_in_days`].
     pub start: Option<String>,
     pub submit: bool,
+    /// Préparer l'événement sans toucher à aucune soumission.
+    pub no_review: bool,
     /// Tout lire, tout dire, ne rien écrire.
     pub dry_run: bool,
 }
@@ -192,13 +197,19 @@ fn run_with(
         }
     }
 
-    let state = store.queue_event(app, req.platform, &event, req.submit)?;
-    if req.submit {
-        ctx.result(line(Icon::Success, "Review", name, &state, Some("submitted")));
+    let state = if req.no_review {
+        ctx.result(line(Icon::Success, "Review", name, "Untouched", Some("--no-review: no submission holds it")));
+        None
     } else {
-        ctx.result(line(Icon::Success, "Review", name, "Queued", Some("in the open submission, not sent")));
-        ctx.say(sub_line("next", "pommier submit sends it with the version; --submit sends it alone"));
-    }
+        let state = store.queue_event(app, req.platform, &event, req.submit)?;
+        if req.submit {
+            ctx.result(line(Icon::Success, "Review", name, &state, Some("submitted")));
+        } else {
+            ctx.result(line(Icon::Success, "Review", name, "Queued", Some("in the open submission, not sent")));
+            ctx.say(sub_line("next", "pommier submit sends it with the version; --submit sends it alone"));
+        }
+        Some(state)
+    };
     ctx.emit(&json!({
         "event": name,
         "id": event.0,
@@ -232,7 +243,9 @@ fn dry_run(
             );
         }
     }
-    would(if req.submit { "submit" } else { "queue" }, &format!("the event for {} review", req.platform.label()));
+    if !req.no_review {
+        would(if req.submit { "submit" } else { "queue" }, &format!("the event for {} review", req.platform.label()));
+    }
     ctx.say("\n dry run — nothing was changed".into());
     ctx.emit(&json!({
         "dry_run": true,
@@ -240,6 +253,52 @@ fn dry_run(
         "plan": how,
         "locales": localized.iter().map(|l| l.locale.code()).collect::<Vec<_>>(),
     }));
+    Ok(Outcome::Done)
+}
+
+pub struct DeleteRequest {
+    pub file: PathBuf,
+    pub version: String,
+    pub dry_run: bool,
+}
+
+pub fn delete(ctx: &Context, req: DeleteRequest) -> Result<Outcome, Failure> {
+    let text = std::fs::read_to_string(&req.file)
+        .map_err(|e| Failure::new(format!("Cannot read {}", req.file.display())).reason(e.to_string()).code("usage"))?;
+    let file = EventFile::parse(&text, &req.version)?;
+    let store = ctx.store()?;
+    let app = store.app(&ctx.bundle_id()?)?;
+    delete_with(ctx, &store, &app, &file.reference_name, req.dry_run)
+}
+
+fn delete_with(ctx: &Context, store: &impl Events, app: &App, name: &str, dry_run: bool) -> Result<Outcome, Failure> {
+    match plan_event(&store.events(app)?, name) {
+        EventPlan::Create => {
+            ctx.result(line(Icon::Warning, "Event", name, "Absent", Some("nothing to delete")));
+            ctx.emit(&json!({ "event": name, "deleted": false }));
+        }
+        // **Jamais un événement parti** : en revue, approuvé ou publié, il
+        // est ce que les gens voient sur l'App Store.
+        EventPlan::Kept { state, .. } => {
+            return Err(Failure::new(format!("Event {name} is {state}"))
+                .reason("only a draft, ready-for-review or rejected event can be deleted")
+                .hint("cancel or archive it in App Store Connect")
+                .code("event-locked"));
+        }
+        EventPlan::Update(id) if dry_run => {
+            ctx.result(line(Icon::Action, "Would", "delete", "→", Some(&format!("event {name} ({})", id.0))));
+            ctx.say("\n dry run — nothing was changed".into());
+            ctx.emit(&json!({ "dry_run": true, "event": name, "id": id.0 }));
+        }
+        EventPlan::Update(id) => {
+            if store.withdraw_event(app, &id)? {
+                ctx.say(line(Icon::Success, "Review", name, "Withdrawn", Some("from the open submission")));
+            }
+            store.delete_event(&id)?;
+            ctx.result(line(Icon::Success, "Event", name, "Deleted", None));
+            ctx.emit(&json!({ "event": name, "id": id.0, "deleted": true }));
+        }
+    }
     Ok(Outcome::Done)
 }
 
@@ -307,6 +366,14 @@ mod tests {
             self.record(format!("queue {} send={send}", event.0));
             Ok(if send { "WAITING_FOR_REVIEW".into() } else { "READY_FOR_REVIEW".into() })
         }
+        fn withdraw_event(&self, _: &App, event: &EventId) -> Result<bool, Error> {
+            self.record(format!("withdraw {}", event.0));
+            Ok(true)
+        }
+        fn delete_event(&self, event: &EventId) -> Result<(), Error> {
+            self.record(format!("delete {}", event.0));
+            Ok(())
+        }
     }
 
     fn context() -> Context {
@@ -330,6 +397,7 @@ mod tests {
             platform: Platform::Ios,
             start: None,
             submit,
+            no_review: false,
             dry_run,
         }
     }
@@ -421,6 +489,46 @@ mod tests {
             ..Fake::default()
         };
         assert!(push(&fake, FILE, &request(true, false)).is_empty());
+    }
+
+    #[test]
+    fn no_review_prepares_the_event_and_touches_no_submission() {
+        let req = EventRequest { no_review: true, ..request(true, false) };
+        let calls = push(&Fake::default(), FILE, &req);
+        assert_eq!(calls.len(), 4, "{calls:?}");
+        assert!(!calls.iter().any(|c| c.starts_with("queue")));
+    }
+
+    fn named(state: &str) -> Fake {
+        Fake {
+            events: vec![Event { id: EventId("e1".into()), reference_name: "N".into(), state: state.into() }],
+            ..Fake::default()
+        }
+    }
+
+    #[test]
+    fn a_draft_is_withdrawn_from_review_then_deleted() {
+        let fake = named("READY_FOR_REVIEW");
+        delete_with(&context(), &fake, &app(), "N", false).expect("supprimé");
+        assert_eq!(fake.calls(), ["withdraw e1", "delete e1"]);
+    }
+
+    #[test]
+    fn an_event_that_left_for_review_is_never_deleted() {
+        for state in ["WAITING_FOR_REVIEW", "IN_REVIEW", "APPROVED", "PUBLISHED"] {
+            let fake = named(state);
+            let refused = delete_with(&context(), &fake, &app(), "N", false).expect_err("refusé");
+            assert_eq!(refused.code, Some("event-locked"), "{state}");
+            assert!(fake.calls().is_empty(), "{state}");
+        }
+    }
+
+    #[test]
+    fn deleting_an_absent_event_or_in_a_dry_run_writes_nothing() {
+        let fake = named("DRAFT");
+        delete_with(&context(), &fake, &app(), "another name", false).expect("absent");
+        delete_with(&context(), &fake, &app(), "N", true).expect("essai");
+        assert!(fake.calls().is_empty());
     }
 
     #[test]

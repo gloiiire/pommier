@@ -12,6 +12,10 @@
   review submission. `pommier submit` then sends it with the version;
   `--submit` sends it alone. Text lengths (30 / 50 / 120) and PNG sizes are
   checked before any request.
+- `pommier event push --no-review` prepares the event without touching any
+  review submission, and `pommier event delete` removes an event that is
+  still editable (withdrawn from the open submission first). An event in
+  review, approved or published is never deleted.
 - By default an event only goes out on `x.y.0` versions: Apple keeps the
   "Major Update" badge for notable updates. A patch release prints
   `Skipped` and exits 0; `"when": "always"` in the file overrides it.

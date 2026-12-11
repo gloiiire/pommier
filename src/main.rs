@@ -280,9 +280,24 @@ creates two. Without --submit it waits in the open submission, and
         #[arg(long, value_name = "YYYY-MM-DD")]
         start: Option<String>,
         /// Send the review submission now instead of waiting for the version
-        #[arg(long)]
+        #[arg(long, conflicts_with = "no_review")]
         submit: bool,
+        /// Prepare the event only: touch no review submission
+        #[arg(long)]
+        no_review: bool,
         /// Read everything, say what would be written, write nothing
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Delete the event of a version — only while it is still editable
+    Delete {
+        /// The event file (JSON): it gives the reference name
+        #[arg(short, long, value_name = "FILE")]
+        file: PathBuf,
+        /// The version the event announces, e.g. 1.2.0
+        #[arg(long, value_name = "NUMBER")]
+        version: String,
+        /// Say what would be deleted, delete nothing
         #[arg(long)]
         dry_run: bool,
     },
@@ -479,11 +494,22 @@ fn run(cli: Cli) -> Result<Outcome, Failure> {
                 dry_run,
             },
         ),
-        Some(Action::Event { action: EventAction::Push { file, version, platform, start, submit, dry_run } }) => {
-            commands::event::run(
-                &ctx,
-                commands::event::EventRequest { file, version, platform: platform.into(), start, submit, dry_run },
-            )
+        Some(Action::Event {
+            action: EventAction::Push { file, version, platform, start, submit, no_review, dry_run },
+        }) => commands::event::run(
+            &ctx,
+            commands::event::EventRequest {
+                file,
+                version,
+                platform: platform.into(),
+                start,
+                submit,
+                no_review,
+                dry_run,
+            },
+        ),
+        Some(Action::Event { action: EventAction::Delete { file, version, dry_run } }) => {
+            commands::event::delete(&ctx, commands::event::DeleteRequest { file, version, dry_run })
         }
         Some(Action::Accessibility { url, supports }) => {
             commands::accessibility::run(&ctx, commands::accessibility::AccessibilityRequest { url, supports })
@@ -565,6 +591,7 @@ fn help() {
     println!("{}", cmd("listing push", "Texts, app info, rights, screenshots — from a file"));
     println!("{}", cmd("accessibility", "Accessibility label and URL"));
     println!("{}", cmd("event push", "In-app event of a release — from a file"));
+    println!("{}", cmd("event delete", "Delete that event while it is still editable"));
     println!();
     println!("  {}", title("ASSET LIBRARY"));
     println!("{}", cmd("assets status", "Images, states, and where a placement would go"));
