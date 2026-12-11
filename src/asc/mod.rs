@@ -10,6 +10,7 @@
 //! ```
 
 pub mod client;
+pub mod event;
 pub mod listing;
 pub mod release;
 pub mod token;

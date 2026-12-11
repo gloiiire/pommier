@@ -19,6 +19,7 @@ pommier submit <n> -f store.json [--asset en-tete.png]
 pommier review                beta and App Store review status (read-only)
 
 pommier listing push -f store.json --version 1.0.11 [--screenshots]
+pommier event push -f event.json --version 1.2.0 [--submit]
                               texts, app info, category, age, price, screenshots
 pommier accessibility --url … --supports dark-interface
                               the accessibility label — only flags Apple names
@@ -121,6 +122,54 @@ app's repository, reviewed in diffs like code. `listing push` writes them;
   what a hand wrote is never replaced.
 - `age_rating` is passed as is, under Apple's own field names: pommier
   guesses none.
+
+## The in-app event
+
+The "Major Update" card that shows in App Store search when a release
+brings something new. Like the store file, it lives in the app's
+repository:
+
+```json
+{
+  "reference_name": "Major update {version}",
+  "badge": "MAJOR_UPDATE",
+  "when": "minor",
+  "deep_link": "myapp://whats-new",
+  "primary_locale": "fr-FR",
+  "starts_in_days": 3,
+  "duration_days": 14,
+  "locales": {
+    "fr-FR": {
+      "name": "Version {version}",
+      "short_description": "…",
+      "long_description": "…",
+      "card": "event/card.png",
+      "details": "event/details.png"
+    }
+  }
+}
+```
+
+Only `locales` is required; `{version}` is replaced by `--version`.
+
+| | |
+|---|---|
+| texts | name 30 characters, short description 50, long description 120 |
+| images | card 1920×1080 (16:9), details page 1080×1920 (9:16) |
+| `when` | `minor` (default): `x.y.0` only · `always`: every version |
+| dates | starts today + `starts_in_days` (or `--start 2026-12-14`), lasts `duration_days` (31 at most) |
+| `territories` | omitted: every territory |
+
+```sh
+pommier event push -f event.json --version 1.2.0 --dry-run
+pommier event push -f event.json --version 1.2.0     # queued, not sent
+pommier submit 261210.0900 -f store.json             # sends both together
+```
+
+Apple accepts one open review submission per platform: the event is
+dropped into it and waits for the version. `--submit` sends it alone. The
+event is found again by its reference name, so a second run updates the
+draft instead of creating another; one already in review is left as it is.
 
 ## Shell completion
 

@@ -18,7 +18,7 @@ pub const API: &str = "https://api.appstoreconnect.apple.com";
 /// (mesuré le 10 décembre 2026 : `relationships: null`). Sans ce paramètre,
 /// le contrôle « déjà déposé ? » ne voit jamais rien — et redépose à chaque
 /// passage. Le défaut existait aussi dans les scripts Python.
-pub const ITEM_RELATIONS: (&str, &str) = ("include", "appStoreVersion,appAssetLibraryImage");
+pub const ITEM_RELATIONS: (&str, &str) = ("include", "appStoreVersion,appAssetLibraryImage,appEvent");
 
 /// Le plafond de pages suivies pour une même liste. Apple rend 200 éléments
 /// par page au plus : 50 pages, c'est 10 000 objets — bien au-delà d'une app
