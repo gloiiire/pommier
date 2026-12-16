@@ -26,6 +26,28 @@ pub const ITEM_RELATIONS: (&str, &str) = ("include", "appStoreVersion,appAssetLi
 /// l'infini.
 const MAX_PAGES: usize = 50;
 
+/// Les pauses avant chaque nouvel essai d'une **lecture** qui a échoué de
+/// façon passagère : deux essais de plus, 2 puis 6 secondes plus tard.
+///
+/// Les 15 et 16 décembre 2026, deux jobs de Pinkha sont morts sur un `GET`
+/// qui avait expiré chez Apple (« timed out reading response »), et ont
+/// réussi à la relance manuelle. Une lecture se rejoue sans risque : elle ne
+/// change rien. Une écriture, non — un `POST` dont la réponse s'est perdue a
+/// pu créer l'objet, et le rejouer le créerait deux fois. Seul `GET` est
+/// donc retenté.
+const READ_RETRY_DELAYS: [Duration; 2] = [Duration::from_secs(2), Duration::from_secs(6)];
+
+/// Un échec qu'un nouvel essai peut lever : le réseau, une limite de débit
+/// (429), ou un serveur d'Apple momentanément en panne (5xx). Un refus
+/// (400, 403, 404, 409…) dira la même chose au second essai.
+fn is_transient(e: &Error) -> bool {
+    match e {
+        Error::Transport { .. } => true,
+        Error::Apple { status, .. } => *status == 429 || (500..=599).contains(status),
+        _ => false,
+    }
+}
+
 pub struct Client {
     agent: ureq::Agent,
     credentials: Credentials,
@@ -77,6 +99,22 @@ impl Client {
     }
 
     fn send(&self, method: &str, path: &str, query: &[(&str, &str)], body: Option<&Value>) -> Result<Value, Error> {
+        let delays: &[Duration] = if method == "GET" { &READ_RETRY_DELAYS } else { &[] };
+        retrying(delays, std::thread::sleep, |attempt| {
+            if attempt > 0 && self.verbose {
+                eprintln!(" → retry {attempt}/{} of {method} {}", delays.len(), strip_host(path));
+            }
+            self.send_once(method, path, query, body)
+        })
+    }
+
+    fn send_once(
+        &self,
+        method: &str,
+        path: &str,
+        query: &[(&str, &str)],
+        body: Option<&Value>,
+    ) -> Result<Value, Error> {
         let mut request = self.agent.request(method, &Self::url(path)).set("Authorization", &self.authorization()?);
         for (key, value) in query {
             request = request.query(key, value);
@@ -203,6 +241,26 @@ impl Client {
     }
 }
 
+/// Lance `call` une fois, puis une fois de plus après chaque pause de
+/// `delays` tant que l'échec est passager. `sleep` est passé en paramètre
+/// pour que les épreuves ne dorment pas.
+fn retrying<T>(
+    delays: &[Duration],
+    mut sleep: impl FnMut(Duration),
+    mut call: impl FnMut(usize) -> Result<T, Error>,
+) -> Result<T, Error> {
+    let mut attempt = 0;
+    loop {
+        match call(attempt) {
+            Err(e) if is_transient(&e) && attempt < delays.len() => {
+                sleep(delays[attempt]);
+                attempt += 1;
+            }
+            outcome => return outcome,
+        }
+    }
+}
+
 /// Une ligne de `--verbose` par appel, sur **stderr** (stdout reste aux
 /// données) : `· GET v1/apps?limit=200  →  200  143 ms`.
 ///
@@ -292,6 +350,66 @@ pub fn apple_details(raw: &str) -> Vec<AppleDetail> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn timeout() -> Error {
+        Error::Transport { path: "v1/builds".into(), cause: "timed out reading response".into() }
+    }
+
+    fn apple(status: u16) -> Error {
+        Error::Apple { status, method: "GET".into(), path: "v1/x".into(), details: Vec::new(), raw: String::new() }
+    }
+
+    /// Rejoue `outcomes` dans l'ordre ; rend les pauses prises et le nombre
+    /// d'appels.
+    fn replay(delays: &[Duration], outcomes: Vec<Result<u8, Error>>) -> (Result<u8, Error>, Vec<Duration>, usize) {
+        let mut outcomes = outcomes.into_iter();
+        let mut slept = Vec::new();
+        let mut calls = 0;
+        let result = retrying(
+            delays,
+            |d| slept.push(d),
+            |_| {
+                calls += 1;
+                outcomes.next().unwrap_or(Ok(0))
+            },
+        );
+        (result, slept, calls)
+    }
+
+    #[test]
+    fn a_read_that_timed_out_is_tried_again_after_a_growing_pause() {
+        let (result, slept, calls) = replay(&READ_RETRY_DELAYS, vec![Err(timeout()), Err(apple(503)), Ok(7)]);
+        assert_eq!(result.ok(), Some(7));
+        assert_eq!(slept, READ_RETRY_DELAYS);
+        assert_eq!(calls, 3);
+    }
+
+    #[test]
+    fn after_the_last_pause_the_failure_is_returned_as_is() {
+        let (result, slept, calls) =
+            replay(&READ_RETRY_DELAYS, vec![Err(timeout()), Err(timeout()), Err(timeout()), Ok(7)]);
+        assert!(matches!(result, Err(Error::Transport { .. })));
+        assert_eq!((slept.len(), calls), (2, 3));
+    }
+
+    #[test]
+    fn a_refusal_is_not_tried_again() {
+        for status in [400, 401, 403, 404, 409, 422] {
+            let (result, slept, calls) = replay(&READ_RETRY_DELAYS, vec![Err(apple(status)), Ok(7)]);
+            assert!(matches!(result, Err(Error::Apple { .. })), "{status}");
+            assert_eq!((slept.len(), calls), (0, 1), "{status}");
+        }
+        let (_, slept, _) = replay(&READ_RETRY_DELAYS, vec![Err(apple(429)), Ok(7)]);
+        assert_eq!(slept.len(), 1, "429 : la limite de débit passe");
+    }
+
+    /// Une écriture n'a aucune pause : `send` lui passe une liste vide.
+    #[test]
+    fn a_write_is_never_tried_again() {
+        let (result, slept, calls) = replay(&[], vec![Err(timeout()), Ok(7)]);
+        assert!(matches!(result, Err(Error::Transport { .. })));
+        assert_eq!((slept.len(), calls), (0, 1));
+    }
 
     fn client() -> Client {
         Client::new(Credentials {
