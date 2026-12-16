@@ -40,12 +40,10 @@ pub(crate) fn event_attributes(s: &EventSettings) -> Map<String, Value> {
     let mut attributes = Map::new();
     attributes.insert("referenceName".into(), json!(s.reference_name));
     attributes.insert("badge".into(), json!(s.badge));
-    let optional = [
-        ("deepLink", &s.deep_link),
-        ("purpose", &s.purpose),
-        ("priority", &s.priority),
-        ("primaryLocale", &s.primary_locale),
-    ];
+    attributes.insert("purpose".into(), json!(s.purpose));
+    attributes.insert("priority".into(), json!(s.priority));
+    attributes.insert("purchaseRequirement".into(), json!(s.purchase_requirement));
+    let optional = [("deepLink", &s.deep_link), ("primaryLocale", &s.primary_locale)];
     for (name, value) in optional {
         if let Some(value) = value {
             attributes.insert(name.into(), json!(value));
@@ -240,8 +238,9 @@ mod tests {
             reference_name: "Major update 1.2.0".into(),
             badge: "MAJOR_UPDATE".into(),
             deep_link: None,
-            purpose: None,
-            priority: None,
+            purpose: "APPROPRIATE_FOR_ALL_USERS".into(),
+            priority: "NORMAL".into(),
+            purchase_requirement: "NO_COST_ASSOCIATED".into(),
             primary_locale: Some("fr-FR".into()),
             territories: vec!["FRA".into()],
             start: "2026-12-14T00:00:00Z".into(),
@@ -254,9 +253,15 @@ mod tests {
         let attributes = event_attributes(&settings());
         assert_eq!(attributes["referenceName"], "Major update 1.2.0");
         assert_eq!(attributes["primaryLocale"], "fr-FR");
-        for absent in ["deepLink", "purpose", "priority"] {
-            assert!(!attributes.contains_key(absent), "{absent}");
-        }
+        assert!(!attributes.contains_key("deepLink"));
+    }
+
+    #[test]
+    fn what_apple_demands_before_review_is_always_sent() {
+        let attributes = event_attributes(&settings());
+        assert_eq!(attributes["purpose"], "APPROPRIATE_FOR_ALL_USERS");
+        assert_eq!(attributes["priority"], "NORMAL");
+        assert_eq!(attributes["purchaseRequirement"], "NO_COST_ASSOCIATED");
     }
 
     #[test]
