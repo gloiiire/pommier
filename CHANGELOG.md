@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Fixed
+- A **read** that fails for a passing reason — the network, a timeout, a
+  429 or a 5xx from Apple — is tried twice more, 2 then 6 seconds later.
+  Pinkha's CI lost two jobs on 15 and 16 December 2026 to a `GET` that
+  timed out at Apple and passed when re-run by hand. Writes are never
+  retried: a `POST` whose answer was lost may have created the object.
+
 ### Added
 - `pommier event push -f event.json --version 1.2.0` — the **in-app event**
   of a release: the "Major Update" card in App Store search. From an event
