@@ -1,5 +1,5 @@
-# La formule du tap gloiiire/homebrew-pommier — ce fichier en est la source.
-# `scripts/publier.sh` y met à jour la version et les trois empreintes.
+# La copie de la formule du tap gloiiire/homebrew-pommier. `scripts/publier.sh`
+# met à jour le tap (la version et les trois empreintes), puis recopie ici.
 #
 # **Le binaire de la release, pas une compilation.** Jusqu'au 10 décembre 2026, la
 # formule compilait les sources, donc déclarait `depends_on "rust" => :build`.
@@ -12,26 +12,26 @@
 class Pommier < Formula
   desc "App Store Connect from any terminal: versions, Asset Library, version guard"
   homepage "https://github.com/gloiiire/pommier"
-  version "1.0.5"
+  version "1.1.0"
   license "MIT"
 
   on_macos do
     # La release ne construit pas de binaire Intel.
     depends_on arch: :arm64
     on_arm do
-      url "https://github.com/gloiiire/pommier/releases/download/v1.0.5/pommier-1.0.5-aarch64-apple-darwin.tar.gz"
-      sha256 "7c68c06a7e17506f76a0bdc580df60ab6b0b1aa01568add242c4645b1d4623d3"
+      url "https://github.com/gloiiire/pommier/releases/download/v1.1.0/pommier-1.1.0-aarch64-apple-darwin.tar.gz"
+      sha256 "e8eaf7157a7c04d612fa7abb5b954f80c48f115b73fe3f65ef10a596dbc1f4d6"
     end
   end
 
   on_linux do
     on_arm do
-      url "https://github.com/gloiiire/pommier/releases/download/v1.0.5/pommier-1.0.5-aarch64-unknown-linux-musl.tar.gz"
-      sha256 "fab9f505cbd8cb90cdd27e1f964191cedfefd8c067860e72264d95b55677c5be"
+      url "https://github.com/gloiiire/pommier/releases/download/v1.1.0/pommier-1.1.0-aarch64-unknown-linux-musl.tar.gz"
+      sha256 "47ea90f685cb4c52c9e37757d6f6ce4913b11925c4446d45add244576725298b"
     end
     on_intel do
-      url "https://github.com/gloiiire/pommier/releases/download/v1.0.5/pommier-1.0.5-x86_64-unknown-linux-musl.tar.gz"
-      sha256 "9657d3a277bc606ec540f4060a576818f3339b104f2e0601b5387b5e754b0629"
+      url "https://github.com/gloiiire/pommier/releases/download/v1.1.0/pommier-1.1.0-x86_64-unknown-linux-musl.tar.gz"
+      sha256 "ced96d7f986ec8407e2dd060936131567afd333e013c04a010e9fc8364b37062"
     end
   end
 
