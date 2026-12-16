@@ -7,10 +7,7 @@ Made for **Apple developers**. When the same app also ships on Android,
 `pommier playstore` (coming in 1.x) will drop it on Google Play too — same
 tool, same habits.
 
-| | |
-|---|---|
-| latest release | **1.0.5** (Homebrew, GitHub Action) |
-| on `main`, not released yet | `event push`, `event delete`, read retries — coming in **1.1.0** |
+Latest release: **1.1.0** (Homebrew, GitHub Action).
 
 ```
 pommier login                 find your API key, check it with Apple, pick the app
@@ -26,7 +23,7 @@ pommier review                beta and App Store review status (read-only)
 pommier listing push -f store.json --version 1.0.11 [--screenshots]
                               texts, app info, category, age, price, screenshots
 pommier event push -f event.json --version 1.2.0 [--submit | --no-review]
-                              the in-app event of a release (1.1.0, on main)
+                              the in-app event of a release
 pommier event delete -f event.json --version 1.2.0
                               remove that event while it is still editable
 pommier accessibility --url … --supports dark-interface
@@ -83,9 +80,9 @@ In GitHub Actions, a pinned, checksum-verified release binary
 as a tag can move:
 
 ```yaml
-- uses: gloiiire/pommier@530da887e1ac5b365b6e2286588087ff8138305c # v1.0.5
+- uses: gloiiire/pommier@ce2697f463509298a70d3e827bca1ae8710c7074 # v1.1.0
   with:
-    version: 1.0.5
+    version: 1.1.0
 - run: pommier available "$VERSION" --json
   env:
     ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
@@ -141,7 +138,7 @@ app's repository, reviewed in diffs like code. `listing push` writes them;
 
 ## The in-app event
 
-> On `main`, released in **1.1.0**. Not in 1.0.5.
+> Since **1.1.0**.
 
 The "Major Update" card that shows in App Store search when a release
 brings something new. Like the store file, it lives in the app's
@@ -286,7 +283,7 @@ signed upload URLs). It is recorded in `src/domain/showcase.rs` and
 `--json` prints exactly one JSON object on stdout, stable from 1.0.
 
 A read (`GET`) that fails for a passing reason — the network, a timeout, a
-429 or a 5xx — is tried twice more, 2 then 6 seconds later (on `main`, 1.1.0).
+429 or a 5xx — is tried twice more, 2 then 6 seconds later (since 1.1.0).
 A write is never retried: a `POST` whose answer was lost may have created the
 object. When Apple refuses, its **associated errors** are printed too: they
 name the field it wants.

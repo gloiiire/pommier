@@ -93,6 +93,7 @@ if [ "$ESSAI" = 1 ]; then
   etape "would commit, tag $TAG (signed), push main + $TAG to gloiiire/pommier"
   etape "would wait for the Release workflow (3 binaries + checksums)"
   etape "would point Formula/pommier.rb at the $TAG binaries (3 checksums), commit, push gloiiire/homebrew-pommier"
+  etape "would copy it to packaging/pommier.rb, commit, push gloiiire/pommier"
   etape "would run brew update && brew upgrade pommier, then check pommier --version"
   printf '\n  dry run — nothing was changed\n'
   exit 0
@@ -166,6 +167,15 @@ git commit -q -S -am "pommier $TAG"
 git push -q origin main
 fait "gloiiire/homebrew-pommier  Formula/pommier.rb → $TAG"
 
+# La copie du dépôt de code suit le tap. Elle ne peut pas entrer dans le
+# commit tagué : les empreintes n'existent qu'une fois la release construite.
+# Recopiée à la main jusqu'à la 1.0.5, elle était restée en 1.0.5 après la 1.1.0.
+cp Formula/pommier.rb "$CODE/packaging/pommier.rb"
+cd "$CODE"
+git commit -q -S -m "Porter la formule a $TAG" -- packaging/pommier.rb
+git push -q origin main
+fait "gloiiire/pommier  packaging/pommier.rb → $TAG"
+
 # ── 4. Sur cette machine ─────────────────────────────────────────────────
 etape "brew update && brew upgrade pommier"
 brew update -q >/dev/null 2>&1 || true
@@ -181,4 +191,6 @@ INSTALLEE=$(pommier --version | awk '{print $2}')
      "brew update && brew upgrade gloiiire/pommier/pommier"
 fait "pommier $VERSION installed"
 printf '\n  published %s\n' "$TAG"
-printf '  CI       : uses: gloiiire/pommier@%s   with: version: %s\n' "$TAG" "$VERSION"
+# Épingler par commit : un tag se déplace, la 1.0.5 l'a été.
+printf '  CI       : uses: gloiiire/pommier@%s # %s   with: version: %s\n' \
+  "$(git rev-parse "$TAG^{commit}")" "$TAG" "$VERSION"
