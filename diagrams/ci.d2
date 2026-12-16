@@ -1,0 +1,18 @@
+direction: down
+action: "uses: gloiiire/pommier@<commit>\ndownloads the release binary,\nchecks its SHA-256" {class: step}
+secrets: "Repository secrets\nASC_KEY_ID · ASC_ISSUER_ID\nASC_PRIVATE_KEY" {class: file; shape: page}
+run: "The release job" {
+  class: group
+  label.near: outside-top-left
+  available: "pommier available 1.2.0\nstill free? (exit 3 if taken)" {class: pommier}
+  wait: "pommier build wait <n>\nuntil Apple has processed the build" {class: pommier}
+  beta: "pommier beta <n> -g Beta\nbeta group, beta review" {class: pommier}
+  listing: "pommier listing push -f store.json\nthe product page" {class: pommier}
+  event: "pommier event push -f event.json\nthe in-app event, queued" {class: pommier}
+  submit: "pommier submit <n> -f store.json\nversion and event go to review" {class: pommier}
+  available -> wait -> beta -> listing -> event -> submit {class: arrow}
+}
+apple: "App Store Connect API" {class: apple; shape: cloud}
+action -> run: "on the PATH" {class: arrow}
+secrets -> run: "as env vars" {class: arrow}
+run -> apple: "--json: one object per command" {class: arrow-strong}

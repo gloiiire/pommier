@@ -1,0 +1,16 @@
+direction: down
+main: "main\nthe CLI grammar (clap)" {class: step}
+commands: "commands\none command, one scenario\nno HTTP, no Apple JSON" {class: pommier}
+port: "domain::port\nthe AppStore and Events traits:\nwhat pommier expects of Apple" {class: pommier; shape: hexagon}
+domain: "domain\nLocale, Version, Placement, Event\ntyped, no I/O" {class: pommier}
+asc: "asc::Asc\nthe only code that knows\nApple's JSON" {class: step}
+fake: "Fake (tests)\nrecords every write" {class: detail}
+client: "Client\nJWT signed for every call\nreads retried twice" {class: step}
+apple: "App Store Connect API" {class: apple; shape: cloud}
+main -> commands: "calls" {class: arrow}
+commands -> port: "talks to" {class: arrow}
+commands -> domain: "decides with" {class: arrow}
+asc -> port: "implements" {class: arrow-strong}
+fake -> port: "implements" {class: arrow}
+asc -> client: "sends through" {class: arrow}
+client -> apple: "HTTPS" {class: arrow-strong}

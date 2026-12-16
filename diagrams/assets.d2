@@ -1,0 +1,15 @@
+direction: down
+file: "header.png" {class: file; shape: page}
+app: "The app" {
+  class: group
+  label.near: outside-top-left
+  library: "Asset Library\nthe image, uploaded once" {class: apple}
+}
+version: "Version 1.2.0" {
+  class: group
+  label.near: outside-top-left
+  fr: "Localization fr-FR\nplacement: PRODUCT_PAGE_HEADER" {class: apple}
+  en: "Localization en-US\nno placement: nothing shows" {class: detail}
+}
+file -> app.library: "assets push: upload" {class: arrow}
+app.library -> version.fr: "placement, on a NAMED locale" {class: arrow-strong}

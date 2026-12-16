@@ -1,0 +1,13 @@
+direction: down
+json: "event.json\nin the app's repository" {class: file; shape: page}
+draft: "In-app event\ndraft: texts, card, details page\nfound again by its reference name" {class: apple}
+submission: "Open review submission · one per platform" {
+  class: group
+  label.near: outside-bottom-center
+  item_event: "the event" {class: apple}
+  item_version: "version 1.2.0" {class: apple}
+}
+review: "Apple review" {class: apple; shape: cloud}
+json -> draft: "event push\ncreates or updates" {class: arrow}
+draft -> submission.item_event: "queued, not sent" {class: arrow}
+submission -> review: "submit sends both" {class: arrow-strong}
