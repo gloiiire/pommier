@@ -23,6 +23,10 @@
   review submission, and `pommier event delete` removes an event that is
   still editable (withdrawn from the open submission first). An event in
   review, approved or published is never deleted.
+- An event sent to review must carry a `deep_link`: Apple accepts the event
+  without one, then refuses its review (`ENTITY_ERROR.ATTRIBUTE.REQUIRED`).
+  pommier now refuses first, before any request; `--no-review` still
+  prepares an event without it.
 - An Apple refusal now prints its **associated errors**
   (`meta.associatedErrors`): "This resource cannot be reviewed, please check
   associated errors" used to stop there, without naming the missing field.

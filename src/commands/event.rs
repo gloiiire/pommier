@@ -25,7 +25,7 @@ use crate::domain::event::{
     plan_image,
 };
 use crate::domain::port::{AppStore, Events};
-use crate::domain::{App, Locale, Platform};
+use crate::domain::{App, Error, Locale, Platform};
 use crate::ui::{Failure, Icon, line, sub_line};
 
 pub struct EventRequest {
@@ -134,6 +134,17 @@ fn run_with(
     start: Day,
     localized: &[LocalizedEvent],
 ) -> Result<Outcome, Failure> {
+    // Le 16 décembre 2026, Apple a refusé la mise en revue d'un événement sans
+    // lien (ENTITY_ERROR.ATTRIBUTE.REQUIRED sur deepLink), alors que la création
+    // l'avait accepté. Le refus tombe donc ici, avant la première écriture.
+    if !req.no_review && file.deep_link.is_none() {
+        return Err(Error::InvalidEventFile(
+            "`deep_link` is missing: Apple refuses to review an event without one \
+             (--no-review prepares it anyway)"
+                .into(),
+        )
+        .into());
+    }
     let name = &file.reference_name;
     let plan = plan_event(&store.events(app)?, name);
     if let EventPlan::Kept { state, .. } = &plan {
@@ -312,7 +323,7 @@ mod tests {
     use crate::domain::event::{Event, EventImage};
     use crate::domain::{AppId, Error, LocalizationId};
 
-    const FILE: &str = r#"{"territories":["FRA"],"locales":{"fr-FR":{
+    const FILE: &str = r#"{"territories":["FRA"],"deep_link":"https://example.com/new","locales":{"fr-FR":{
         "name":"Version {version}","short_description":"Du nouveau","long_description":"Ce que la {version} apporte",
         "card":"card.png","details":"details.png"}}}"#;
 
@@ -498,6 +509,28 @@ mod tests {
         let calls = push(&Fake::default(), FILE, &req);
         assert_eq!(calls.len(), 4, "{calls:?}");
         assert!(!calls.iter().any(|c| c.starts_with("queue")));
+    }
+
+    const WITHOUT_LINK: &str = r#"{"locales":{"fr-FR":{
+        "name":"N","short_description":"S","long_description":"L",
+        "card":"card.png","details":"details.png"}}}"#;
+
+    #[test]
+    fn an_event_without_a_link_is_refused_before_any_call_to_apple() {
+        let fake = Fake::default();
+        let file = EventFile::parse(WITHOUT_LINK, "1.2.0").expect("fichier valide");
+        let start = Day::parse("2026-12-14").expect("date valide");
+        let failure = run_with(&context(), &fake, &app(), &file, &request(false, false), start, &localized(&file))
+            .expect_err("Apple refuserait la revue");
+        assert_eq!(failure.code, Some("invalid-event-file"));
+        assert!(fake.calls().is_empty(), "{:?}", fake.calls());
+    }
+
+    #[test]
+    fn without_review_an_event_needs_no_link() {
+        let req = EventRequest { no_review: true, ..request(false, false) };
+        let calls = push(&Fake::default(), WITHOUT_LINK, &req);
+        assert!(!calls.is_empty());
     }
 
     fn named(state: &str) -> Fake {
