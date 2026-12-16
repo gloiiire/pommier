@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.1.0 — 2026-12-16
 
 ### Fixed
 - A **read** that fails for a passing reason — the network, a timeout, a
